@@ -2,6 +2,7 @@
 param(
     [string]$OldDataDir = "",
     [switch]$NoStart,
+    [switch]$Edge,
     [switch]$CheckOnly,
     [switch]$Unattended
 )
@@ -163,7 +164,13 @@ try {
     }
     Run-Checked '检查安装结果' { & $venvPy (Join-Path $root 'scripts\doctor.py') }
     Write-Host '[完成] 安装与诊断通过。'
-    if (-not $NoStart) { & (Join-Path $root 'start.bat') }
+    if (-not $NoStart) {
+        if ($Edge) {
+            & (Join-Path $root 'start-edge.bat')
+            exit $LASTEXITCODE
+        }
+        & (Join-Path $root 'start.bat')
+    }
     exit 0
 } catch {
     Write-Error $_.Exception.Message

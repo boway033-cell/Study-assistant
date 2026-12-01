@@ -10,7 +10,9 @@
 [![CI](https://github.com/boway033-cell/Study-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/boway033-cell/Study-assistant/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-6153AD)](LICENSE)
 
-**[下载 Windows x64 安装包](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-windows-x64-r6-setup.exe)** · [界面图册](docs/PRODUCT_TOUR.md) · [安装与迁移](docs/DOWNLOAD_AND_INSTALL.md) · [版本记录](CHANGELOG.md)
+**[Windows 桌面端 EXE](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-windows-x64-r6-setup.exe)** · **[Microsoft Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6-edge.zip)** · [界面图册](docs/PRODUCT_TOUR.md) · [安装与迁移](docs/DOWNLOAD_AND_INSTALL.md)
+
+[功能与使用入口](#功能与使用入口) · [领域应用](#不同领域的用法) · [版本说明与下载校验](https://github.com/boway033-cell/Study-assistant/releases/tag/v2.6.3-r6)
 
 </div>
 
@@ -47,18 +49,37 @@ flowchart LR
     B --> I[书架 ZIP]
 ```
 
-| 工作区 | 提供的能力 |
-| --- | --- |
-| **资料库** | 导入 PDF、DOCX、PPTX；书目、书架、批量操作、本地全文搜索、扫描页 OCR；按需检索 Crossref 并导入开放获取文献。 |
-| **原文阅读** | 用目录、页码与阅读位置找回上下文。高亮、划线和批注可以留在原页。长文的自动目录也可手工校正。 |
-| **研读与问答** | 按单本、书架或项目限定范围。使用连续追问、概念对齐和长文研读；回答的来源可以回到原文。 |
-| **知识整理与研究** | 保存知识笔记、证据卡、个人记忆与项目档案，用知识树和图谱组织关系。报告支持跨文献比较、逐条主张审计与待核查问题。 |
-| **写作与汇报** | 在作品库编辑稿件，按需使用 Writing DNA 和表达审阅，导出 Word。公文写作提供专门工作区。文献汇报可编辑逐页提纲、审计来源并输出可编辑 PPTX。 |
-| **设置与维护** | 查看任务进度、知识库健康和阅读洞察。可为问答、研究、写作和 PPTX 指定模型，分别配置视觉模型、用量预算及回退顺序。 |
+## 功能与使用入口
+
+两种入口使用同一套工作区。桌面端在独立窗口运行，Edge 端通过浏览器打开本机服务。已在 Edge 端建立资料库的用户，可在桌面版打开同一工作区。 [选择安装方式与连接资料库](docs/DOWNLOAD_AND_INSTALL.md)
+
+### 管理与交接资料
+
+- **资料库 → 导入文献 / 批量导入。** 导入 PDF、DOCX、PPTX，统一管理作者、年份、阅读状态和书架。对扫描 PDF 运行 OCR 后，可用本地全文搜索查找术语和段落。需要补充书目时，可按需检索 Crossref 并导入可获取的开放全文。 [资料库图示](docs/PRODUCT_TOUR.md#资料库)
+- **资料库 → 选择书架 → 导出资料包。** 按专题打包已有原文、笔记与引用，随 ZIP 提供可离线浏览的 HTML 导览和可程序读取的 JSON 清单。 [书架导出图示](docs/PRODUCT_TOUR.md#书架资料包)
+
+### 阅读、追问与证据积累
+
+- **资料库 → 开始阅读。** 用目录、页码或上次阅读位置回到原文。选中文字做高亮、划线和批注，自动目录有偏差时可结合印刷目录校正。 [原文阅读图示](docs/PRODUCT_TOUR.md#阅读器与原文位置)
+- **研读 → 我的助手。** 把范围限定为单本、书架或项目，讨论定义、方法、分歧和反例。点击回答引用可在同一工作区打开来源，核对该段是否支持答案。 [问答与原文核对图示](docs/PRODUCT_TOUR.md#我的助手)
+- **研读 → 笔记与证据。** 把重要段落保存为知识笔记或证据卡，用知识树、图谱与项目档案组织长期积累。后续研究报告和文献汇报可继续选择这些记录。 [笔记与证据图示](docs/PRODUCT_TOUR.md#02-读原文追问与积累证据)
 
 ![限定书架范围的多轮问答，右侧展开引用原文](docs/assets/screenshots/assistant-chat.jpg)
 
-用书架限定问答范围，点击回答中的来源即可进入核对。完整图册按「整理资料、阅读问答、科研分析、写作汇报、维护设置」展示操作。 [打开界面图册](docs/PRODUCT_TOUR.md)
+### 跨文献研究与来源核查
+
+- **研读 → 研究报告。** 选择相关书目、章节或已有笔记，再提交研究问题。深度研读支持区分支持材料、反证、方法和适用边界，展示检索词、材料覆盖与论证次序。 [研究报告入口图示](docs/PRODUCT_TOUR.md#选择范围与生成报告)
+- **研究报告 → 来源审计。** 打开逐条主张对应的引文，比较对象、时间、范围与方法。核查后可保存局限、竞争解释和待查问题，也可对已保存的报告单独重跑审计。 [来源审计图示](docs/PRODUCT_TOUR.md#主张核查与适用边界) · [研究方法与限制](docs/RESEARCH_REPORT_METHOD.md)
+
+### 写作、文稿与汇报
+
+- **写作 → 新建作品 / 作品库。** 明确取材范围，围绕受众和体裁继续编辑报告或草稿。作品库支持 Writing DNA、表达审阅与 Word 导出，公文工作区提供专门的体裁和素材入口。 [写作与公文图示](docs/PRODUCT_TOUR.md#04-成稿格式与文献汇报)
+- **汇报 → 文献汇报。** 先选主文献、证据卡和研究报告，再设置受众、时长和页数。编辑逐页提纲、核对引用后生成可编辑 PPTX，并在输出记录回看。 [文献汇报图示](docs/PRODUCT_TOUR.md#文献汇报)
+
+### 模型、任务与知识库维护
+
+- **顶栏 → 任务。** 查看解析、OCR、研究、写作与汇报的进度。根据任务状态可取消、重试或返回对应工作区。 [任务中心图示](docs/PRODUCT_TOUR.md#任务中心)
+- **更多工具 / 设置。** 查看缺失原文、解析状态和知识库健康，按任务配置模型连接、回退和预算。更新或换机时，可备份及恢复实际资料目录。 [健康与模型设置图示](docs/PRODUCT_TOUR.md#05-跟踪任务维护资料和配置模型) · [备份与恢复](docs/DOWNLOAD_AND_INSTALL.md#备份迁移与卸载)
 
 ## 不同领域的用法
 
@@ -82,9 +103,11 @@ flowchart LR
 
 已有桌面安装可在退出程序后选择原安装目录更新。迁移资料时，按安装指南定位并备份实际资料目录。 [获取安装包与 SHA-256](https://github.com/boway033-cell/Study-assistant/releases/tag/v2.6.3-r6) · [安装、覆盖更新与迁移](docs/DOWNLOAD_AND_INSTALL.md)
 
-### 源码与本地 Web 版
+### Microsoft Edge 浏览器端
 
-想直接使用本地 Web 版，可以下载已构建前端的应用 ZIP，完整解压后运行 **install.bat**。运行环境需要 64 位 Python 3.12+。 [下载 Web 应用 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6.zip)
+准备 Microsoft Edge 和 64 位 Python 3.12+，完整解压应用 ZIP，首次运行 **install-edge.bat**。日常双击 **start-edge.bat**，后台就绪后会在 Edge 打开本机页面。退出后台可运行 **stop.bat**。 [下载 Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6-edge.zip)
+
+### 源码安装
 
 准备 64 位 Python 3.12+、Git 和 Node.js 22+，在 PowerShell 运行以下命令。向导建立虚拟环境、安装依赖并构建前端。
 

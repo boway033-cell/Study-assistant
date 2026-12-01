@@ -23,7 +23,17 @@ Get-FileHash .\study-assistant-v2.6.3-windows-x64-r6-setup.exe -Algorithm SHA256
 
 构建机需准备 Windows x64、Git、Node.js、64 位 Python 3.14 和 NSIS 3.11。从源码根目录运行 `pwsh -File desktop\build.ps1`，安装程序、免安装 ZIP 和对应的 SHA-256 文件生成在 `release-builds\`。构建时加 `-OfflineSetup` 可嵌入完整的 WebView2 安装组件。使用自行构建的免安装 ZIP 时，完整解压后打开 `StudyAssistant.exe`，由启动页确认实际资料位置。
 
-## 本地 Web 版下载方式
+## Microsoft Edge 浏览器端
+
+运行环境为 Windows 10/11、Microsoft Edge 与 64 位 Python 3.12+。应用 ZIP 已包含前端构建产物。 [下载 Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6-edge.zip) · [下载校验文件](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6-edge.zip.sha256)
+
+1. 完整解压到一个长期保留、路径较短的目录，例如 `D:\Apps\StudyAssistant-Edge`。
+2. 首次双击 `install-edge.bat`。向导安装 Python 依赖，检查完成后在 Microsoft Edge 打开本机页面。
+3. 日常双击 `start-edge.bat`。需要停止后台时运行 `stop.bat`。
+
+Edge 端按 Web 版规则在本机保存资料。若希望 Windows 桌面窗口与 Edge 使用同一资料库，可在桌面启动页选择「打开现有学习助手」，然后指定解压得到的项目目录。
+
+## 其他浏览器与源码
 
 ### A. 使用带前端的 Web 应用附件
 

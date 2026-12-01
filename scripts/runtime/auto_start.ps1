@@ -3,6 +3,7 @@
 param(
     [string]$TargetUri = "",
     [switch]$NoBrowser,
+    [switch]$Edge,
     [switch]$WorkspaceOnly
 )
 
@@ -88,6 +89,7 @@ function Complete-Launch([int]$candidatePort) {
     } catch {}
     Write-LauncherLog "READY url=$readyUrl pid=$listenerPid"
     if ($NoBrowser) { Write-Output $readyUrl }
+    elseif ($Edge) { Start-Process -FilePath ("microsoft-edge:" + $readyUrl) -ErrorAction Stop }
     else { Start-Process $readyUrl }
 }
 
