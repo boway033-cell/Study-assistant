@@ -84,6 +84,8 @@ flowchart LR
 
 ### 源码与本地 Web 版
 
+想直接使用本地 Web 版，可以下载已构建前端的应用 ZIP，完整解压后运行 **install.bat**。运行环境需要 64 位 Python 3.12+。 [下载 Web 应用 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6.zip)
+
 准备 64 位 Python 3.12+、Git 和 Node.js 22+，在 PowerShell 运行以下命令。向导建立虚拟环境、安装依赖并构建前端。
 
 ```powershell

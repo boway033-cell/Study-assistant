@@ -27,11 +27,11 @@ Get-FileHash .\study-assistant-v2.6.3-windows-x64-r6-setup.exe -Algorithm SHA256
 
 ### A. 使用带前端的 Web 应用附件
 
-1. 打开 [最新 Release](https://github.com/boway033-cell/Study-assistant/releases/latest)。
-2. 下载所选版本下的 `study-assistant-v*.zip` 应用附件；以 Release 页实际存在的附件为准。若附件尚未发布，使用下方 Git 源码方式。
-3. 完整解压到一个长期保留、路径较短的目录，例如 `D:\Apps\Study-assistant`。
+1. 下载完整的 Web 应用，校验文件可在同一版本的 Release 页面获取。 [下载 r6 Web 应用 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v2.6.3-r6/study-assistant-v2.6.3-r6.zip) · [查看 SHA-256 附件](https://github.com/boway033-cell/Study-assistant/releases/tag/v2.6.3-r6)
+2. 完整解压到一个长期保留、路径较短的目录，例如 `D:\Apps\Study-assistant`。
+3. 打开解压得到的项目目录，运行 `install.bat`。日常使用 `start.bat` 启动。
 
-预先构建的 Web 应用附件包含前端，运行时需要 Python 与 Python 依赖。r6 发布页提供桌面 EXE、校验文件和 GitHub 自动生成的源码归档。使用 r6 源码归档或 Git 克隆时，按下方源码方式构建前端。请将应用完整解压后再运行 `start.bat`。
+Web 应用 ZIP 已包含前端构建产物，运行时需要 64 位 Python 3.12+。使用 GitHub 自动生成的源码归档或 Git 克隆时，按下方源码方式构建前端。
 
 ### B. Git 克隆（开发者推荐）
 
