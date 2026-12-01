@@ -8,6 +8,8 @@ import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 def test_upload_streaming_has_bounded_memory():
     from starlette.datastructures import UploadFile
@@ -94,6 +96,8 @@ def test_persisted_task_can_be_cancelled():
 
 
 def test_failed_import_task_can_be_explicitly_retried(monkeypatch):
+    from fastapi import HTTPException
+    from backend.app.api.books import retry_task_status
     from backend.app.core.database import SessionLocal
     from backend.app.models import Book, ImportTask
     from backend.app.worker import tasks
@@ -104,19 +108,67 @@ def test_failed_import_task_can_be_explicitly_retried(monkeypatch):
     db.add(book); db.flush()
     original = ImportTask(id="import-explicit-retry", book_id=book.id, name="import", status="failed")
     db.add(original); db.commit(); book_id = book.id
-    monkeypatch.setattr(tasks, "submit", lambda name, factory, book_id=0: tasks.TaskRecord(
-        id="reimport-explicit", book_id=book_id, status="pending"))
+    queued = []
+    monkeypatch.setattr(tasks, "_task_registry", {})
+    monkeypatch.setattr(tasks, "_ensure_backend", lambda: None)
+    monkeypatch.setattr(tasks, "_queue_for", lambda name: SimpleNamespace(put=queued.append))
+    monkeypatch.setattr(tasks, "_loop_for", lambda name: None)
+    monkeypatch.setattr(tasks.asyncio, "run_coroutine_threadsafe", lambda coro, loop: None)
     try:
         result = tasks.retry_task(original.id)
         db.expire_all()
-        assert result.id == "reimport-explicit"
-        assert db.get(Book, book_id).status == "pending"
-        assert db.get(Book, book_id).error_msg is None
+        assert queued == [result]
+        assert db.get(ImportTask, result.id).status == "pending"
+        with pytest.raises(HTTPException) as duplicate:
+            retry_task_status(original.id)
+        assert duplicate.value.status_code == 409
+        assert queued == [result]
+        tasks.cancel_task(result.id)
+        db.expire_all()
+        assert db.get(ImportTask, result.id).status == "cancelled"
+        assert db.get(Book, book_id).status == "failed"
+        assert db.get(Book, book_id).error_msg == "temporary failure"
     finally:
-        db.query(ImportTask).filter(ImportTask.id == original.id).delete(synchronize_session=False)
+        db.query(ImportTask).filter(ImportTask.book_id == book_id).delete(synchronize_session=False)
         db.commit()
         db.query(Book).filter(Book.id == book_id).delete(synchronize_session=False)
         db.commit(); db.close()
+
+
+def test_task_lookup_by_id_includes_tasks_outside_recent_list():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.app.api.books import router
+    from backend.app.core.database import SessionLocal
+    from backend.app.models import Book, ImportTask
+
+    app = FastAPI()
+    app.include_router(router)
+    with SessionLocal() as db, TestClient(app) as client:
+        book = Book(title="Batch lookup", file_path="batch.pdf", file_type="pdf", status="ready")
+        db.add(book)
+        db.flush()
+        book_id = book.id
+        tracked = [f"test-live-task-{index:02}" for index in range(34)]
+        db.add_all(ImportTask(id=task_id, book_id=book_id, name="reimport", status="pending")
+                   for task_id in tracked)
+        db.add(ImportTask(id="test-hidden-finished", book_id=book_id, name="reimport", status="done"))
+        db.commit()
+        try:
+            recent = client.get("/api/tasks").json()
+            assert recent["active_count"] >= len(tracked)
+            assert len(recent["items"]) == 30
+            assert all(row["task_id"] != "test-hidden-finished" for row in recent["items"])
+            response = client.get("/api/tasks", params={"task_ids": [*tracked, "test-hidden-finished"]})
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["active_count"] == len(tracked)
+            assert {row["task_id"] for row in payload["items"]} == {*tracked, "test-hidden-finished"}
+            assert payload["items"][0]["created_at"].endswith(("Z", "+00:00"))
+        finally:
+            db.query(ImportTask).filter_by(book_id=book_id).delete()
+            db.query(Book).filter_by(id=book_id).delete()
+            db.commit()
 
 
 def test_sqlite_online_backup_includes_wal_commits(tmp_path: Path):

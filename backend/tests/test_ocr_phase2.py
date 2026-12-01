@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
+import json
+import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,6 +195,35 @@ def test_rapid_engine_kwargs_follow_support_detection(monkeypatch):
 
     monkeypatch.setattr(settings, "ocr_onnx_intra_threads", 0)  # 0 = 用 onnx 默认，不下发
     assert "intra_op_num_threads" not in ocr._rapid_engine_kwargs()
+
+
+def test_rapidocr_v3_accepts_nested_parameters(monkeypatch):
+    from backend.app.core.config import settings
+
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=lambda *, params: params))
+    monkeypatch.setattr(settings, "ocr_use_angle_cls", True)
+    monkeypatch.setattr(settings, "ocr_onnx_intra_threads", 4)
+    monkeypatch.setattr(settings, "ocr_onnx_inter_threads", 0)
+
+    assert ocr._create_rapid_engine() == {
+        "Global.use_cls": True,
+        "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+    }
+
+
+def test_rapidocr_v3_array_bounds_are_saved_for_the_reader(tmp_path):
+    import numpy as np
+
+    response = SimpleNamespace(
+        boxes=np.array([[[10, 20], [60, 20], [60, 40], [10, 40]]]),
+        txts=("sample",),
+        scores=(0.95,),
+    )
+    ocr._cache_rapid_layout(tmp_path, 1, ocr.rapid_result_rows(response), 100, 80)
+    layer = json.loads((tmp_path / "page_0001.layout.json").read_text(encoding="utf-8"))
+    assert layer["items"] == [
+        {"text": "sample", "confidence": 0.95, "x": 0.1, "y": 0.25, "w": 0.5, "h": 0.25},
+    ]
 
 
 def test_each_worker_gets_its_own_engine_instance(monkeypatch):

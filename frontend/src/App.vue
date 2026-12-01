@@ -18,7 +18,7 @@
           <div><span class="page-title">{{ $route.meta.title || '' }}</span><span class="page-context">{{ $route.meta.context || '个人知识库' }}</span></div>
         </div>
         <div class="header-actions">
-          <el-badge :value="activeTaskCount" :hidden="!activeTaskCount" class="task-badge">
+          <el-badge :value="taskCenter.activeCount" :hidden="!taskCenter.activeCount" class="task-badge">
             <el-button plain class="task-button" @click="taskDrawerOpen = true"><el-icon><Bell /></el-icon><span>任务</span></el-button>
           </el-badge>
         </div>
@@ -38,7 +38,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { Menu, Fold, Expand, Bell } from '@element-plus/icons-vue'
 import AppNavigation from './components/AppNavigation.vue'
 import GlobalTaskCenter from './components/GlobalTaskCenter.vue'
@@ -48,7 +48,6 @@ import { uiPreferences } from './stores/uiPreferences'
 const sidebarCollapsed = ref(localStorage.getItem('sidebarCollapsed') === 'true')
 const mobileNav = ref(false)
 const taskDrawerOpen = ref(false)
-const activeTaskCount = computed(() => taskCenter.items.filter((task) => ['pending', 'running', 'cancelling'].includes(task.status)).length)
 
 const toggleSidebar = () => {
   sidebarCollapsed.value = !sidebarCollapsed.value

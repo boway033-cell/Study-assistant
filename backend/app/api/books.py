@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import threading
+from datetime import timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
@@ -35,9 +36,13 @@ from backend.app.services import source_identity
 from backend.app.services.rag import fts
 from backend.app.worker.import_task import run_import
 from backend.app.worker.tasks import (
+    ACTIVE_TASK_STATUSES,
+    IMPORT_TASK_NAMES,
+    TERMINAL_TASK_STATUSES,
     DuplicateTaskError,
     cancel_task,
     get_task,
+    list_tasks,
     retry_task,
     submit,
     submit_unique,
@@ -522,7 +527,18 @@ def repair_health_issues(req: HealthRepairReq, db: Session = Depends(get_db)):
     from backend.app.models import Annotation, ImportTask
     from backend.app.api.annotations import repair_annotation
 
+    def active_parse_id(book_id: int) -> str | None:
+        for task in list_tasks():
+            if task.book_id == book_id and task.name in IMPORT_TASK_NAMES and task.status in ACTIVE_TASK_STATUSES:
+                return task.id
+        return db.scalar(select(ImportTask.id).where(
+            ImportTask.book_id == book_id,
+            ImportTask.name.in_(IMPORT_TASK_NAMES),
+            ImportTask.status.in_(ACTIVE_TASK_STATUSES),
+        ).order_by(ImportTask.created_at.desc()).limit(1))
+
     results = []
+    submitted_by_book = {}
     for issue_id in dict.fromkeys(req.issue_ids):
         match = re.fullmatch(r"(unparsed|low_quality_ocr|missing_toc|missing_metadata|duplicate|broken_anchor):(\d+)", issue_id)
         if not match:
@@ -535,17 +551,22 @@ def repair_health_issues(req: HealthRepairReq, db: Session = Depends(get_db)):
             results.append({"issue_id": issue_id, "status": "gone", "message": "资料已不存在"})
             continue
         if kind in {"unparsed", "low_quality_ocr"}:
-            active = db.scalar(select(ImportTask).where(
-                ImportTask.book_id == book_id,
-                ImportTask.status.in_(["pending", "running", "cancelling"]),
-            ).order_by(ImportTask.created_at.desc()))
-            if active:
-                results.append({"issue_id": issue_id, "status": "already_running", "task_id": active.id,
-                                "message": "已有解析任务在运行"})
-            else:
-                task = reparse_book(book_id, db)
-                results.append({"issue_id": issue_id, "status": "submitted", "task_id": task["task_id"],
-                                "message": "已提交重新解析"})
+            task_id = submitted_by_book.get(book_id) or active_parse_id(book_id)
+            if not task_id:
+                try:
+                    task_id = reparse_book(book_id, db)["task_id"]
+                except HTTPException as exc:
+                    task_id = active_parse_id(book_id) if exc.status_code == 409 else None
+                    if not task_id:
+                        results.append({"issue_id": issue_id, "status": "failed", "message": str(exc.detail)})
+                        continue
+                else:
+                    submitted_by_book[book_id] = task_id
+                    results.append({"issue_id": issue_id, "status": "submitted", "task_id": task_id,
+                                    "message": "已提交重新解析"})
+                    continue
+            results.append({"issue_id": issue_id, "status": "already_running", "task_id": task_id,
+                            "message": "已有解析任务在排队或运行"})
             continue
         if kind == "broken_anchor":
             # A book-level broken-anchor issue can be caused by a note or evidence card.
@@ -1162,7 +1183,7 @@ async def task_status_events(task_id: str):
             elif tick and tick % 30 == 0:
                 # 注释型 SSE 心跳不会触发前端业务事件，但能避免本地代理误判空闲连接。
                 yield ": keep-alive\n\n"
-            if record.status in {"done", "failed", "cancelled"}:
+            if record.status in TERMINAL_TASK_STATUSES:
                 return
             await asyncio.sleep(0.5)
         yield 'event: timeout\ndata: {"detail":"任务仍在运行，请转到任务中心查看"}\n\n'
@@ -1187,7 +1208,7 @@ def cancel_task_status(task_id: str):
 def retry_task_status(task_id: str):
     try:
         record = retry_task(task_id)
-    except ValueError as exc:
+    except (ValueError, DuplicateTaskError) as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"task_id": record.id, "status": record.status, "book_id": record.book_id,
             "message": "已重新排队；OCR 页面缓存将继续复用"}
@@ -1197,25 +1218,36 @@ def retry_task_status(task_id: str):
 def list_task_statuses(
     active_only: bool = Query(default=False),
     limit: int = Query(default=30, ge=1, le=100),
+    task_ids: list[str] | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
 ):
     """全局任务中心：读取持久化任务，刷新或重启后仍可查看。"""
     from backend.app.models import ImportTask
 
+    active = ImportTask.status.in_(ACTIVE_TASK_STATUSES)
     query = (
         select(ImportTask, Book.title)
         .outerjoin(Book, Book.id == ImportTask.book_id)
         .order_by(
-            case((ImportTask.status.in_(["pending", "running", "cancelling"]), 0), else_=1),
+            case((active, 0), else_=1),
             ImportTask.updated_at.desc(),
             ImportTask.created_at.desc(),
+            ImportTask.id,
         )
-        .limit(limit)
     )
     if active_only:
-        query = query.where(ImportTask.status.in_(["pending", "running", "cancelling"]))
+        query = query.where(active)
+    if task_ids is not None:
+        query = query.where(ImportTask.id.in_(task_ids))
+    else:
+        query = query.limit(limit)
     rows = db.execute(query).all()
+    active_count = (
+        db.scalar(select(func.count()).select_from(ImportTask).where(active))
+        if task_ids is None else sum(task.status in ACTIVE_TASK_STATUSES for task, _ in rows)
+    )
     return {
+        "active_count": active_count,
         "items": [
             {
                 "task_id": task.id,
@@ -1229,8 +1261,8 @@ def list_task_statuses(
                 "error": task.error,
                 "result": json.loads(task.result_json) if task.result_json else None,
                 "retry_count": task.retry_count or 0,
-                "created_at": task.created_at,
-                "updated_at": task.updated_at,
+                "created_at": task.created_at.replace(tzinfo=timezone.utc) if task.created_at else None,
+                "updated_at": task.updated_at.replace(tzinfo=timezone.utc) if task.updated_at else None,
             }
             for task, title in rows
         ]

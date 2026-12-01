@@ -88,6 +88,75 @@ def test_source_packet_rejects_cross_book_anchor_and_changed_page(corpus):
             assert not research_audit.source_packet(db, f'[{ref}]', {ref}, [ids.book])['entries']
 
 
+@pytest.mark.parametrize(('verdict', 'ref_is_valid', 'expected'), [
+    ('aligned', True, 'supported'),
+    ('mismatch', True, 'partial'),
+    ('insufficient', True, 'needs_review'),
+    ('aligned', False, 'needs_review'),
+    (None, True, 'needs_review'),
+])
+def test_causal_claim_requires_dedicated_scope_check_on_matched_original(corpus, verdict, ref_is_valid, expected):
+    factory, _, ids = corpus
+    with factory() as db:
+        _, _, _, packet, _ = study._saved_audit_input(db, db.get(StudyReport, ids.report))
+    raw = _answer(ids.ref)['claims']
+    raw[0]['claim_type'] = 'causal'
+    if verdict:
+        raw[0]['scope_checks'] = [{'dimension': 'causal_design', 'verdict': verdict,
+                                  'source_ref': ids.ref if ref_is_valid else 'B99:P99:C99',
+                                  'observation': '模型针对因果识别给出的观察', 'revision': '核对试点设计'}]
+
+    claim, = research_audit.verify_quotes(study._normalize_claims(raw, {ids.ref}), raw, packet)
+    assert claim['evidence_quotes'][0]['matched'] is True
+    assert claim['verification']['matched_original_refs'] == [ids.ref]
+    assert claim['status'] == expected
+    assert claim['confidence'] == ('high' if expected == 'supported' else 'low')
+    assert len(claim['scope_checks']) == int(bool(verdict) and ref_is_valid)
+    if not verdict or not ref_is_valid:
+        assert '缺少可核对的因果识别设计依据' in claim['reason']
+
+
+def test_scope_limited_claim_survives_reaudit_manual_review_and_deposition(corpus, monkeypatch):
+    factory, cfg, ids = corpus
+    answer = _answer(ids.ref)
+    scope_check = {'dimension': 'population', 'verdict': 'mismatch', 'source_ref': ids.ref,
+                   'observation': '原文仅覆盖试点地区，主张外推到全国', 'revision': '把结论限定在试点地区'}
+    answer['claims'][0].update(claim='试点改善可以外推到全国', scope_checks=[scope_check])
+
+    class Provider:
+        async def stream_chat(self, messages):
+            assert 'scope_checks' in messages[0]['content']
+            assert '所给原文' in messages[0]['content']
+            yield json.dumps(answer, ensure_ascii=False)
+
+    monkeypatch.setattr(study.LLMRouter, 'get', lambda *_: Provider())
+    asyncio.run(study.run_report_audit(SimpleNamespace(id='scope-audit'), ids.report, study._route_signature(cfg)))
+
+    with factory() as db:
+        report = db.get(StudyReport, ids.report)
+        payload = study.get_report(ids.report, db)
+        claim, = payload['claims']
+        assert claim['scope_checks'] == [scope_check]
+        assert claim['status'] == 'partial' and claim['confidence'] == 'low'
+        assert payload['source_audit']['version'] == research_audit.AUDIT_VERSION
+        assert report.content.startswith('# 已保留正文')
+        update = study.StudyClaimsUpdateReq(claims=[{
+            **claim, 'human_review_required': False,
+            'scope_checks': [{**scope_check, 'observation': '客户端伪造的自动核查'}],
+        }])
+        edited = study.update_report_claims(ids.report, update, db)['claims'][0]
+        assert edited['scope_checks'] == [scope_check]
+        assert edited['human_review_required'] is False
+        deposited = study.deposit_report(ids.report, study.DepositStudyReportReq(), db)
+        from backend.app.models import EvidenceCard
+        card = db.get(EvidenceCard, deposited['evidence_card_ids'][0])
+        assert scope_check['revision'] in card.evidence_text
+        assert card.verification_status == 'partial'
+        edited['claim'] = '仅限试点地区'
+        payload = study.update_report_claims(ids.report, study.StudyClaimsUpdateReq(claims=[edited]), db)
+        assert 'scope_checks' not in payload['claims'][0]
+
+
 def test_reaudit_only_calls_audit_and_preserves_completed_prose(corpus, monkeypatch):
     factory, cfg, ids = corpus
     calls = []
@@ -293,9 +362,15 @@ def test_user_notes_are_not_presented_as_book_originals(corpus):
         messages = research_audit.audit_messages('用户笔记判断', packet, 'critical')
         assert '用户笔记《我的解释》（非书籍原文）' in messages[-1]['content']
         raw = _answer(ref, '这是用户对试点材料的个人理解。')['claims']
+        raw[0]['scope_checks'] = [{'dimension': 'population', 'verdict': 'aligned',
+                                  'source_ref': ref, 'observation': '笔记中提及试点'}]
         claims = research_audit.verify_quotes(study._normalize_claims(raw, {ref}), raw, packet)
         assert claims[0]['evidence_quotes'][0]['source_kind'] == 'note'
         assert claims[0]['evidence_quotes'][0]['matched'] is True
+        assert claims[0]['status'] == 'needs_review'
+        assert claims[0]['synthesis_relation'] == 'unresolved'
+        assert not claims[0]['verification']['matched_original_refs']
+        assert not claims[0]['scope_checks']
 
 
 def test_audit_bounds_original_material_and_prioritizes_actual_citations(corpus):

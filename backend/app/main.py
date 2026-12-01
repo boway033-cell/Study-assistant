@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -10,12 +12,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.api import ai, annotations, assistant, books, chat, deep, draw, graph, knowledge, literature, official_writing, presentations, quizzes, research, research_design, sensemaking, settings, shelves, stats, study, tags, writing
 from backend.app.core.config import settings as app_settings
 from backend.app.core.database import Base, engine
 from backend.app.services.rag import fts
+
+API_REVISION = 15
+READY_PROTOCOL = 1
+_frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
 
 def _migrate():
@@ -224,6 +232,7 @@ def _migrate():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _app.state.library_id = None
     # 数据层检查：完整性检测 + 自动备份 + 版本管理
     try:
         from backend.app.core.data_manager import run_data_checks
@@ -240,6 +249,8 @@ async def lifespan(_app: FastAPI):
     # 建表（幂等）
     Base.metadata.create_all(bind=engine)
     _migrate()
+    from backend.app.core.data_manager import ensure_library_id
+    library_id = ensure_library_id()
 
     # 来源版本迁移/恢复：给旧库补 legacy 版本与内容指纹，清掉中断的暂存解析。
     try:
@@ -295,7 +306,9 @@ async def lifespan(_app: FastAPI):
     except Exception:  # noqa: BLE001
         pass
 
+    _app.state.library_id = library_id
     yield
+    _app.state.library_id = None
 
     # 关闭时清理服务资源
     try:
@@ -315,19 +328,26 @@ app = FastAPI(title="Study assistant", version="2.6.3", lifespan=lifespan)
 
 
 class SPAStaticFiles(StaticFiles):
-    """静态资源不存在时回退 index.html，支持刷新和协议深链。"""
+    """Fallback for SPA routes while preserving real asset errors."""
 
     async def get_response(self, path: str, scope):
-        if scope.get("path", "").startswith("/api/") or path.lstrip("/").startswith("api/"):
+        first = path.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        if first == "api" or scope.get("path", "").startswith("/api/"):
             raise StarletteHTTPException(status_code=404, detail="API endpoint not found")
         try:
             response = await super().get_response(path, scope)
             if response.status_code != 404:
+                if path in {".", "index.html"}:
+                    response.headers["Cache-Control"] = "no-cache"
                 return response
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-        return await super().get_response("index.html", scope)
+        if first in {"assets", "cmaps", "standard_fonts", "wasm"} or Path(path).suffix:
+            raise StarletteHTTPException(status_code=404)
+        response = await super().get_response("index.html", scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 # 本地访问控制：只允许本服务与本地开发源，拒绝任意来源跨域（防恶意网页调用本地 API）
 # 8000–8010 are runtime fallback ports; 8011 is the documented isolated UI-smoke port.
@@ -367,6 +387,9 @@ async def _guard_local_api(request: Request, call_next):
             return JSONResponse(status_code=403, content={"detail": "请求主机未获授权"})
         if origin and origin not in _ALLOWED_ORIGINS:
             return JSONResponse(status_code=403, content={"detail": "跨源请求被拒绝"})
+        library = request.headers.get("X-Study-Library")
+        if library and library != getattr(request.app.state, "library_id", None):
+            return JSONResponse(status_code=409, content={"detail": "已断开原资料库，请重新连接"})
     return await call_next(request)
 
 
@@ -414,12 +437,48 @@ def health():
     return {
         "status": "ok",
         "app": "study-assistant",
-        "api_revision": 15,
+        "api_revision": API_REVISION,
         "capabilities": {"shelves_write": True, "knowledge_records": True, "annotation_underline": True,
                          "writing_dna": True, "ai_tone_docx": True, "knowledge_insights": True,
                          "assistant_scopes": True, "research_source_audit": True, "qa_multiturn": True,
                          "chinese_writing_style": STYLE_VERSION},
     }
+
+
+@app.get("/api/ready")
+def ready(request: Request):
+    payload = {"app": "study-assistant", "protocol": READY_PROTOCOL, "api_revision": API_REVISION}
+    headers = {"Cache-Control": "no-store"}
+    library_id = getattr(request.app.state, "library_id", None)
+    try:
+        with engine.connect() as conn:
+            current_id = conn.execute(text(
+                "SELECT value FROM app_metadata WHERE key = 'library_id'"
+            )).scalar_one_or_none()
+    except SQLAlchemyError:
+        current_id = None
+    if not library_id or current_id != library_id:
+        return JSONResponse({**payload, "status": "unavailable", "reason": "library"}, 503, headers=headers)
+    try:
+        frontend_build = _frontend_build_id(_frontend_dist)
+    except OSError:
+        frontend_build = None
+    if not frontend_build:
+        return JSONResponse({**payload, "status": "unavailable", "reason": "frontend"}, 503, headers=headers)
+    return JSONResponse({
+        **payload, "status": "ready", "library_id": library_id, "frontend_build": frontend_build,
+    }, headers=headers)
+
+
+def _frontend_build_id(directory: Path) -> str | None:
+    index = (directory / "index.html").read_bytes()
+    # Vite links the entry bundle and its initial dependencies from index.html.
+    assets = re.findall(rb'(?:src|href)="(/assets/[\w.-]+)"', index)
+    if not any(asset.endswith(b".js") for asset in assets):
+        return None
+    if not all((directory / asset.decode("ascii").lstrip("/")).is_file() for asset in assets):
+        return None
+    return sha256(index).hexdigest()
 
 
 @app.get("/api/health/data")
@@ -439,6 +498,5 @@ def health_data():
 
 
 # 静态资源（前端构建产物）—— 必须放在所有 API 路由之后
-_frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if _frontend_dist.exists():
     app.mount("/", SPAStaticFiles(directory=_frontend_dist, html=True), name="frontend")

@@ -4,6 +4,7 @@ import re
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
@@ -228,7 +229,8 @@ def test_long_reading_covers_chunk_tails_and_selected_scope():
     engine.dispose()
 
 
-def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch):
+@pytest.mark.parametrize('structured', [False, True])
+def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch, structured):
     from sqlalchemy.orm import sessionmaker
     from backend.app.api import study
     from backend.app.core import database
@@ -247,6 +249,7 @@ def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch):
     seen = set()
     anchors = []
     section_focus = []
+    section_tasks = []
     class Provider:
         async def stream_chat(self, messages):
             system = messages[0]['content']
@@ -257,13 +260,25 @@ def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch):
                 anchors.extend(refs)
                 yield '机制与证据。' + ''.join(f'[{ref}]' for ref in refs)
             elif '只输出 JSON 对象' in system:
-                yield json.dumps({'report_outline': ['机制', '比较', '结论'], 'subquestions': ['解释差异']})
+                plan = {'report_outline': ['机制', '比较', '结论'], 'subquestions': ['解释差异']}
+                if structured:
+                    plan['central_question'] = '为何结果不同？'
+                    plan['evidence_needs'] = [{'need': '失败案例', 'purpose': 'challenge', 'query': '失败', 'fallback_query': '零效果'}]
+                    plan['report_outline'] = [
+                        {'title': '机制', 'purpose': '区分替代解释', 'evidence_needs': ['失败案例']},
+                        {'title': '比较', 'purpose': '限定比较范围'},
+                        {'title': '结论', 'purpose': '综合上下文'},
+                    ]
+                yield json.dumps(plan, ensure_ascii=False)
             elif '核对文章中的关键主张' in system:
                 yield json.dumps({'claims': [{'claim': '跨材料判断', 'source_refs': [anchors[-1]],
                                               'status': 'partial', 'synthesis_relation': 'complementary'}]})
             else:
                 assigned = re.search(r'本段只承担这些论证主题：(\[[^\]]+\])。', body)
                 section_focus.append(json.loads(assigned.group(1)))
+                task = re.search(r'本段的判断任务及证据需求：(\[.*?\])。', body)
+                if task:
+                    section_tasks.append(json.loads(task.group(1)))
                 yield '# 连贯论证\n' + '证据支持这个判断。' * 100 + f'[{anchors[-1]}]'
     def update(record, progress, stage, message, **kwargs):
         record.progress, record.stage, record.message = progress, stage, message
@@ -272,6 +287,8 @@ def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch):
     monkeypatch.setattr(study, '_book_context', lambda *a: 'synthetic overview')
     monkeypatch.setattr(study, 'load_llm_config', lambda *a: {'configured': True})
     monkeypatch.setattr(study.LLMRouter, 'get', lambda *a: Provider())
+    from backend.app.services.rag import retriever
+    monkeypatch.setattr(retriever, 'retrieve', lambda *_args, **_kwargs: [])
     record = SimpleNamespace(result=None, progress=0)
     result = asyncio.run(study.run_overview(record, [book_id], focus='比较机制'))
     with factory() as db:
@@ -284,6 +301,12 @@ def test_overview_long_scope_saves_prose_coverage_and_audit(monkeypatch):
         assert record.result['draft_markdown']
         assert section_focus == [['机制'], ['比较', '结论']]
         assert [item['focus'] for item in selection['research_plan']['writing_sections']] == section_focus
+        if structured:
+            assert selection['research_plan']['evidence_need_checks'][0]['queries'] == ['失败', '零效果']
+            assert section_tasks[0][0]['evidence_needs'] == ['失败案例']
+            assert [item['title'] for item in section_tasks[1]] == ['比较', '结论']
+        else:
+            assert section_tasks == []
     engine.dispose()
 
 

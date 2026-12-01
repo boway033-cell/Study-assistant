@@ -15,6 +15,7 @@ def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8000
     if not 8000 <= port <= 8010:
         raise SystemExit("port outside allowed range")
+    os.environ["PORT"] = str(port)
     os.chdir(ROOT)
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))

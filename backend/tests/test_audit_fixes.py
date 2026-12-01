@@ -142,6 +142,48 @@ def test_completed_task_has_full_progress(monkeypatch):
     assert record.message == "已完成"
 
 
+@pytest.mark.parametrize("cooperates", [True, False])
+def test_repeated_cancel_waits_for_running_task_to_exit(monkeypatch, cooperates):
+    persisted = []
+    monkeypatch.setattr(tasks, "_persist", lambda record: persisted.append(record.status))
+    monkeypatch.setattr(tasks, "_task_registry", {})
+
+    async def run():
+        queue = asyncio.Queue()
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def act(record):
+            started.set()
+            await finish.wait()
+            if cooperates:
+                tasks.update_progress(record, .5)
+            return {"ok": True}
+
+        record = tasks.TaskRecord(id="running-reparse", name="reimport", book_id=42, _coro=act)
+        tasks._task_registry[record.id] = record
+        worker = asyncio.create_task(tasks._worker(queue))
+        try:
+            await queue.put(record)
+            await started.wait()
+            assert tasks.cancel_task(record.id).status == "cancelling"
+            assert tasks.cancel_task(record.id).status == "cancelling"
+            assert tasks.has_active_task("reimport", 42)
+            assert persisted == ["running", "cancelling"]
+            finish.set()
+            await queue.join()
+            assert tasks.cancel_task(record.id).status == ("cancelled" if cooperates else "done")
+            assert not tasks.has_active_task("reimport", 42)
+            if not cooperates:
+                assert record.result == {"ok": True}
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+
+    asyncio.run(run())
+
+
 def test_startup_normalizes_completed_task_progress(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

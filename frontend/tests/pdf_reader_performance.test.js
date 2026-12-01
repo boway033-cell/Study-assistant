@@ -41,5 +41,5 @@ test('long-document page geometry includes the accumulated page gap', () => {
 test('task event disconnects fall back to persisted status polling', () => {
   assert.match(api, /const startPolling/)
   assert.match(api, /source\.onerror = startPolling/)
-  assert.match(api, /http\.get\(`\/tasks\/\$\{encodeURIComponent\(taskId\)\}`\)/)
+  assert.match(api, /http\.get\(`\/tasks\/\$\{encodeURIComponent\(taskId\)\}`,/)
 })

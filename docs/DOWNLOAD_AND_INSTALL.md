@@ -1,23 +1,44 @@
-# Study Assistant 2.6.3 下载、安装与更新
+# Study Assistant 2.6.3 r6 下载、安装与更新
 
-本文面向 Windows 10/11。当前发布形态是本机运行的 Web 应用，不是桌面 EXE：双击启动器后由本地服务打开浏览器，资料不会上传到项目作者的服务器。
+本文面向 Windows 10/11。学习助手提供本地 Web 版和 Windows 桌面安装版，两者都在本机保存和处理资料。
 
-## 先选择下载方式
+## Windows 桌面安装版
 
-### A. 下载 Release（普通用户推荐）
+下载并运行 Windows x64 安装程序，在「选择安装位置」选择当前用户可写的文件夹，例如 `D:\Apps\StudyAssistant`，再从安装完成页打开「学习助手」。程序文件版本为 2.6.3.6。安装包内置 Python 与 OCR 模型，缺少 WebView2 时会联网补齐运行时。 [安装程序与 SHA-256 校验文件](https://github.com/boway033-cell/Study-assistant/releases/tag/v2.6.3-r6)
+
+升级桌面版时，先退出桌面程序并备份实际资料目录，再运行安装包并选择原安装位置。重新打开后可在「学习助手 → 选择资料库」查看或恢复原有资料库关联。
+
+r6 安装程序尚未签名，Windows 可能显示「未知发布者」。下载完成后可用 PowerShell 核对哈希值，并与 Release 附件中的 `.sha256` 文件比较。
+
+```powershell
+Get-FileHash .\study-assistant-v2.6.3-windows-x64-r6-setup.exe -Algorithm SHA256
+```
+
+- 想继续使用当前安装里的资料和模型配置，先更新该工作区并重启原后台，然后在桌面窗口选择「打开现有学习助手」，指定 `start.bat` 所在的目录。「连接现有 Web 版」也可接入已就绪的后台。桌面版会保存资料库关联，后台换端口时仍按资料库身份查找。旧版只记录了端口的用户需要确认一次原资料库。可从窗口菜单「学习助手 → 选择资料库」切换。
+- 安装版会为当前 Windows 用户关联 `study-assistant://` 链接。书籍与页码链接会在当前桌面窗口打开。卸载桌面版时会恢复先前关联的网页版处理器。
+- 新用户在首次启动页选择「开始使用」，创建独立桌面资料库。
+- 迁移旧版时，先停止旧服务并运行 `scripts\maintenance\backup.bat`。随后在桌面版首次启动页选择「从备份导入」，打开生成的 ZIP。迁移会保留备份中的资料、数据库、索引和本机生成的 `.secret_key`。如果原先在 `.env` 中自行配置了密钥，请在桌面版设置里重新填写。
+- 安装版的独立资料库默认位于 `%LOCALAPPDATA%\StudyAssistant\data`。默认目录不可写且尚无资料时，可以使用安装目录内的 `profile\data`。覆盖安装和卸载均保留资料目录。退出独立模式时会提示正在进行的任务可能中断，重新打开可在任务中心查看进展。
+- 启动失败时，可在启动页选择「查看日志」。对应文件是 `%LOCALAPPDATA%\StudyAssistant\desktop.log`。
+
+构建机需准备 Windows x64、Git、Node.js、64 位 Python 3.14 和 NSIS 3.11。从源码根目录运行 `pwsh -File desktop\build.ps1`，安装程序、免安装 ZIP 和对应的 SHA-256 文件生成在 `release-builds\`。构建时加 `-OfflineSetup` 可嵌入完整的 WebView2 安装组件。使用自行构建的免安装 ZIP 时，完整解压后打开 `StudyAssistant.exe`，由启动页确认实际资料位置。
+
+## 本地 Web 版下载方式
+
+### A. 使用带前端的 Web 应用附件
 
 1. 打开 [最新 Release](https://github.com/boway033-cell/Study-assistant/releases/latest)。
 2. 下载所选版本下的 `study-assistant-v*.zip` 应用附件；以 Release 页实际存在的附件为准。若附件尚未发布，使用下方 Git 源码方式。
 3. 完整解压到一个长期保留、路径较短的目录，例如 `D:\Apps\Study-assistant`。
 
-Release 已包含构建后的前端，因此不需要 Node.js；仍需安装 Python 与 Python 依赖。不要直接在压缩包预览窗口中运行 `start.bat`。
+预先构建的 Web 应用附件包含前端，运行时需要 Python 与 Python 依赖。r6 发布页提供桌面 EXE、校验文件和 GitHub 自动生成的源码归档。使用 r6 源码归档或 Git 克隆时，按下方源码方式构建前端。请将应用完整解压后再运行 `start.bat`。
 
 ### B. Git 克隆（开发者推荐）
 
 ```powershell
 git clone https://github.com/boway033-cell/Study-assistant.git
 cd Study-assistant
-git checkout v2.6.3
+git checkout v2.6.3-r6
 ```
 
 源码方式需要 Node.js 22+ 来构建前端。

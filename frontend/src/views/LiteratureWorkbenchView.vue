@@ -114,8 +114,8 @@
 
     <el-drawer v-model="recordsDrawer" title="输出记录" size="min(1080px,96vw)" append-to-body>
         <el-card shadow="never" class="history records-card">
-          <template #header><div class="card-head"><div><b>汇报任务与输出</b><small>提纲、审计、预览和下载集中管理</small></div><el-button plain size="small" @click="loadDecks">刷新状态</el-button></div></template>
-          <el-table :data="decks" empty-text="还没有汇报任务，请先在“文献汇报”中生成提纲">
+          <template #header><div class="card-head"><div><b>汇报任务与输出</b><small>提纲、审计、预览和下载集中管理</small></div><el-button plain size="small" @click="loadRecords">刷新状态</el-button></div></template>
+          <el-table v-loading="recordsLoading" :data="taskRecords ?? decks" empty-text="当前范围没有汇报记录">
             <el-table-column prop="title" label="文献汇报" min-width="280" />
             <el-table-column label="叙事类型" width="130"><template #default="{row}">{{ typeLabel(row.paper_type) }}</template></el-table-column>
             <el-table-column label="当前阶段" width="110"><template #default="{row}"><el-tag :type="row.status==='done'?'success':row.status==='failed'?'danger':'warning'">{{ statusLabel(row.status) }}</el-tag></template></el-table-column>
@@ -156,7 +156,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import StudyCommandBar from '../components/StudyCommandBar.vue'
@@ -165,12 +165,16 @@ import { listBooks, getBook, listPresentations, presentationDownloadUrl,
   getLiteratureConfig, updateLiteratureConfig, resolveLiterature, importOpenAccess, openLibraryHandoff, openBrowserHandoff,
   listLiteratureResources, createLiteratureResource, updateLiteratureResource, listKnowledgeRecords, studyReports } from '../api'
 import { notifyTaskSubmitted } from '../stores/taskCenter'
+import { createSequencer } from '../utils/requestSequencer'
 
 const route = useRoute()
 const router = useRouter()
 const accessDrawer = ref(route.query.tab === 'access')
 const rightsDrawer = ref(route.query.tab === 'rights')
 const recordsDrawer = ref(route.query.tab === 'records')
+const taskRecords = ref(null)
+const recordsLoading = ref(false)
+const recordsRequests = createSequencer()
 const books = ref([]); const chapters = ref([]); const chapterTree = ref(); const decks = ref([]); const checkedChapterCount = ref(0)
 const booksLoading = ref(false)
 const generating = ref(false); const resolving = ref(false); const candidates = ref([]); const accessSearched = ref(false); const importingUrl = ref(''); const savingConfig = ref(false)
@@ -228,6 +232,25 @@ const loadResources = async () => { resources.value = form.value.book_id ? await
 const loadKnowledgeOptions = async () => { knowledgeLoading.value=true;try{const ids=[...new Set([form.value.book_id,...form.value.source_book_ids].filter(Boolean))];const [records,reports]=await Promise.all([listKnowledgeRecords({book_ids:ids,record_types:['note','evidence'],page_size:100}),studyReports(1,50)]);const values=(records.items||[]).map(item=>({value:`${item.record_type}:${item.id}`,label:`${item.record_type==='note'?'笔记':'证据卡'}｜${item.title}`}));const reportValues=(reports.items||[]).filter(item=>(item.book_ids||[]).every(id=>ids.includes(id))).map(item=>({value:`report:${item.id}`,label:`批判性审查｜${item.focus||'综合研读'}`}));knowledgeOptions.value=[...reportValues,...values];knowledgeKeys.value=knowledgeKeys.value.filter(key=>knowledgeOptions.value.some(item=>item.value===key));form.value.source_report_id=Number(knowledgeKeys.value.find(key=>key.startsWith('report:'))?.split(':')[1])||null}finally{knowledgeLoading.value=false} }
 const loadBook = async () => { if (!form.value.book_id) return; try { const [b] = await Promise.all([getBook(form.value.book_id), loadResources(), loadKnowledgeOptions()]); chapters.value = b.chapters || []; checkedChapterCount.value = 0; form.value.resource_ids = form.value.resource_ids.filter(id => resources.value.some(r => r.id === id)); await loadDecks() } catch(e) { ElMessage.error(`无法加载文献范围：${e.message}。请返回资料库确认解析已经完成。`) } }
 const loadDecks = async () => { const response = await listPresentations(form.value.book_id); decks.value = response.items || [] }
+const loadRecords = async () => {
+  const token = recordsRequests.next()
+  const inTaskScope = route.query.tab === 'records'
+  taskRecords.value = inTaskScope ? [] : null
+  recordsLoading.value = true
+  try {
+    if (!inTaskScope) {
+      await loadDecks()
+      return
+    }
+    const deckId = Number(route.query.deckId)
+    const rows = deckId ? [await getPresentation(deckId)] : (await listPresentations(Number(route.query.bookId))).items
+    if (recordsRequests.isCurrent(token)) taskRecords.value = rows || []
+  } catch (error) {
+    if (recordsRequests.isCurrent(token)) ElMessage.error(`无法加载汇报记录：${error.message}`)
+  } finally {
+    if (recordsRequests.isCurrent(token)) recordsLoading.value = false
+  }
+}
 // 消费 submittedTaskId：订阅进度，成功后刷新产出列表，失败给出错误；离开页面时 abort。
 const followDeckTask = async (taskId, kind) => {
   deckTask.value = { active: true, kind, taskId, progress: 0, stage: '提交中…', status: '' }
@@ -274,7 +297,21 @@ const browserCandidate = async (c) => { try{const r=await openBrowserHandoff({..
 const handoff = async () => { if(access.value.include_si===null) return ElMessage.warning('请选择是否需要补充材料'); try{const r=await openLibraryHandoff(access.value); window.open(r.url,'_blank','noopener'); ElMessage.info(`${r.instruction}；若没有新页面，请允许浏览器弹窗后重试。`)}catch(e){ElMessage.error(`馆藏入口不可用：${e.message}。请在右侧检查 HTTPS 入口设置。`)} }
 const saveConfig = async () => { savingConfig.value=true; try{await updateLiteratureConfig(config.value); ElMessage.success('馆藏入口与开放服务设置已保存')}catch(e){ElMessage.error(`入口没有保存：${e.message}`)}finally{savingConfig.value=false} }
 onMounted(async()=>{ try{const [,c]=await Promise.all([searchBookOptions(''),getLiteratureConfig()]); config.value=c; if(form.value.book_id) await loadBook(); else await loadDecks()}catch(e){ElMessage.error(e.message)} })
-onUnmounted(() => deckAbort.abort())
+watch(() => [route.query.tab, route.query.bookId, route.query.deckId], () => {
+  if (route.name !== 'literature-workbench') return
+  if (route.query.tab === 'records') {
+    recordsDrawer.value = true
+    loadRecords()
+  } else {
+    recordsRequests.invalidate()
+    recordsLoading.value = false
+    taskRecords.value = null
+  }
+}, { immediate: true })
+onUnmounted(() => {
+  recordsRequests.invalidate()
+  deckAbort.abort()
+})
 </script>
 
 <style scoped>

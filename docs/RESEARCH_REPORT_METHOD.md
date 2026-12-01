@@ -12,6 +12,8 @@
 
 ## 借鉴的方法
 
+最新一轮的检索、论证和成文改进见 [50 份 GitHub Skills 对照与研读接入](RESEARCH_SKILL_REVIEW.md)。
+
 - [PaperQA2](https://github.com/Future-House/paper-qa)：采用“问题驱动的迭代检索—收集证据—形成带引用回答”，并要求引用定位到真实文本块。
 - [GPT Researcher](https://github.com/assafelovic/gpt-researcher)：采用规划、执行、来源汇总和报告发布的阶段分离；本产品保持单模型、串行后台任务，不引入多代理常驻服务。
 - [Microsoft RD-Agent](https://github.com/microsoft/RD-Agent)：吸收“提出路径—用材料验证—根据反馈修正”的循环思想；其完整框架仅支持 Linux 且依赖额外运行环境，因此不直接安装。
@@ -59,5 +61,7 @@
 
 - 来源锚点格式为 `B{书目}:CH{章节}:P{页码}:C{文本块}` 或 `B{书目}:NOTE{笔记}`。
 - 主张分为事实描述、关联判断、因果判断和解释判断，另有支持状态、置信度、理由和反例/限制。
+- 原文与论证核查可为每条主张记录最多三项适用范围检查，包括研究对象、比较条件、结果指标、时间、因果识别设计和不确定性。检查回链到已匹配引文的书籍片段，并给出可复核的观察和修订建议。本项做法参考 [Scientific Critical Thinking v1.5](https://github.com/K-Dense-AI/scientific-agent-skills/blob/a92663a0214b3b9fa1ba6b958284ffd919c00a0c/skills/scientific-critical-thinking/SKILL.md) 的逐主张评估流程。
+- 仅有笔记匹配、所给片段不足或因果主张缺少可核对的设计依据时，自动判断标为待核验。明确的范围不符可将「支持」降为「部分支持」。引用匹配与模型的范围判断仍需人工复核，可在历史报告中单独重跑核查。
 - 规划预览最多 18K 字符，综合证据最多 48K 字符；最多 30 条主张和 10 个待核查问题。
 - 深度模式两次模型调用，快速模式一次；任务仍由全局 FIFO 串行执行，不新增常驻进程、索引副本或模型内存。

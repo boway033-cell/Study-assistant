@@ -114,6 +114,7 @@ import { useRoute } from 'vue-router'
 import { ElDrawer, ElMessage, ElMessageBox } from 'element-plus'
 import { listBooks, listWritingProfiles, getWritingProfile, createWritingProfile, refineWritingProfile, deleteWritingProfile, imitateWriting, cleanAiToneText, cleanAiToneDocx, listWritingOutputs, getWritingOutput, updateWritingOutput, reviewWritingOutput, writingOutputDownloadUrl, subscribeTask } from '../api'
 import { notifyTaskSubmitted } from '../stores/taskCenter'
+import { createSequencer } from '../utils/requestSequencer'
 import { renderMarkdown } from '../utils/markdown'
 import { buildImitatePayload, canGenerateImitate, emptySelection, SOURCE_LABELS } from '../utils/writingSourceModel'
 import StudyEmptyState from './StudyEmptyState.vue'
@@ -163,17 +164,59 @@ const outputKindText=kind=>({imitation:'独立新作',literature_review:'多文�
 const searchBooks=async(q='')=>{booksLoading.value=true;try{const r=await listBooks({status:'ready',q:q.trim()||undefined,page_size:40});const selected=bookOptions.value.filter(b=>profileForm.value.book_ids.includes(b.id)||refineBooks.value.includes(b.id));bookOptions.value=[...new Map([...selected,...r.items].map(b=>[b.id,b])).values()]}finally{booksLoading.value=false}}
 const loadProfiles=async()=>{profiles.value=(await listWritingProfiles()).items||[];if(!readyProfiles.value.some(item=>item.id===genProfileId.value))genProfileId.value=readyProfiles.value[0]?.id||null}
 const loadGenProfile=async id=>{genProfileId.value=id||null}
-const openProfile=async id=>{selectedProfileId.value=id;profileDetail.value=await getWritingProfile(id);selectedRevisionId.value=profileDetail.value.revisions?.[0]?.id||null;compareRevisionId.value=null;removeBookIds.value=[]}
+const profileRequests = createSequencer()
+const outputRequests = createSequencer()
+const openProfile = async id => {
+  const token = profileRequests.next()
+  if (selectedProfileId.value !== id) profileDetail.value = null
+  selectedProfileId.value = id
+  try {
+    const profile = await getWritingProfile(id)
+    if (!profileRequests.isCurrent(token)) return
+    profileDetail.value = profile
+    selectedRevisionId.value = profile.revisions?.[0]?.id || null
+    compareRevisionId.value = null
+    removeBookIds.value = []
+  } catch (error) {
+    if (profileRequests.isCurrent(token)) ElMessage.error(error.message)
+  }
+}
 const loadOutputs=async(page=1)=>{const result=await listWritingOutputs({page,page_size:20,exclude_official:true,kind:outputFilter.value||undefined});outputs.value=result.items||[];outputTotal.value=result.total||0}
-const loadAll=async()=>{await Promise.all([loadProfiles(),searchBooks(''),loadOutputs()]);if(selectedProfileId.value)await openProfile(selectedProfileId.value);if(genProfileId.value)await loadGenProfile(genProfileId.value);if(route.query.outputId){await openOutput(Number(route.query.outputId));mode.value='outputs'}}
-const followTask=(taskId,profileId)=>{notifyTaskSubmitted();subscribeTask(taskId,()=>{},{signal:taskAbort.signal}).then(async()=>{await loadProfiles();await openProfile(profileId)}).catch(()=>loadProfiles())}
+const loadAll = async () => {
+  try { await Promise.all([loadProfiles(), searchBooks(''), loadOutputs()]) }
+  catch (error) { ElMessage.error(error.message) }
+}
+const followTask = async (taskId, profileId) => {
+  notifyTaskSubmitted()
+  try { await subscribeTask(taskId, undefined, { signal: taskAbort.signal }) }
+  catch (error) {
+    if (error.name === 'AbortError') return
+    ElMessage.error(error.message)
+  }
+  try {
+    await loadProfiles()
+    if (!taskAbort.signal.aborted && selectedProfileId.value === profileId) await openProfile(profileId)
+  } catch (error) { ElMessage.error(error.message) }
+}
 const createProfile=async()=>{submitting.value=true;try{const r=await createWritingProfile(profileForm.value);creating.value=false;await loadProfiles();await openProfile(r.profile_id);followTask(r.task_id,r.profile_id);ElMessage.success('蒸馏已进入全局任务中心')}catch(e){ElMessage.error(e.message)}finally{submitting.value=false}}
 const toggleCorpusRemoval=id=>{removeBookIds.value=removeBookIds.value.includes(id)?removeBookIds.value.filter(value=>value!==id):[...removeBookIds.value,id]}
 const removeProfile=async()=>{const p=profileDetail.value;if(!p)return;try{await ElMessageBox.confirm(`确定删除「${p.name}」？全部蒸馏版本（v1–v${p.current_version}）与语料清单会一并删除，且无法恢复；已生成的写作输出会保留，仅解除与该项目的关联。`,'删除 Writing DNA 项目',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'})}catch(e){return}
 submitting.value=true;try{await deleteWritingProfile(p.id);if(selectedProfileId.value===p.id){selectedProfileId.value=null;profileDetail.value=null}await loadProfiles();ElMessage.success('项目已删除，写作输出仍保留')}catch(e){ElMessage.error(e.message)}finally{submitting.value=false}}
 const refineProfile=async()=>{submitting.value=true;try{const r=await refineWritingProfile(selectedProfileId.value,{book_ids:refineBooks.value,remove_book_ids:removeBookIds.value,feedback:refineFeedback.value});refineBooks.value=[];removeBookIds.value=[];refineFeedback.value='';followTask(r.task_id,r.profile_id);if(r.pruned_book_ids?.length)ElMessage.info(`已自动移除 ${r.pruned_book_ids.length} 篇已删除的书目`);ElMessage.success('新版本已提交，旧版本会保留')}catch(e){ElMessage.error(e.message)}finally{submitting.value=false}}
 const prepareOutput=row=>{currentOutput.value=row;editingOutput.value=false;draftTitle.value=row?.title||'';draftText.value=row?.output_text||'';const saved=row?.audit?.accepted_indexes;acceptedIndexes.value=Array.isArray(saved)?[...saved]:outputChanges.value.map((_,index)=>index)}
-const runViaTask=async(submitted,{success,failure}={})=>{notifyTaskSubmitted();const task=await subscribeTask(submitted.task_id,()=>{},{signal:taskAbort.signal});if(task.status==='failed'||task.status==='cancelled')throw new Error(task.error||task.message||failure||'任务未完成');const row=await getWritingOutput(task.result?.output_id);prepareOutput(row);await loadOutputs();ElMessage.success(success||'任务已完成');return row}
+const runViaTask = async (submitted, { success, failure } = {}) => {
+  const token = outputRequests.next()
+  notifyTaskSubmitted()
+  const task = await subscribeTask(submitted.task_id, undefined, { signal: taskAbort.signal })
+  if (task.status !== 'done' || !task.result?.output_id) {
+    throw new Error(task.error || task.message || failure || '任务未完成')
+  }
+  const row = await getWritingOutput(task.result.output_id)
+  if (outputRequests.isCurrent(token)) prepareOutput(row)
+  await loadOutputs()
+  ElMessage.success(success || '任务已完成')
+  return row
+}
 const runImitation=async()=>{const payload={...buildImitatePayload(imitateForm.value,imitateSelection.value)};generating.value=true;try{await runViaTask(await imitateWriting(genProfileId.value,payload),{success:'已从选定来源生成独立新作与 Word',failure:'仿写任务未完成'})}catch(e){ElMessage.error(e.message)}finally{generating.value=false}}
 const sendToTone=output=>{if(!output?.output_text)return;cleanText.value=output.output_text;cleanProfileId.value=output.profile_id||genProfileId.value||null;mode.value='clean';ElMessage.info('已送入去 AI 味；处理后逐条决定是否采用')}
 const sendReviewToTone=()=>sendToTone(currentOutput.value)
@@ -185,13 +228,45 @@ const applyReviewedChanges=async()=>{reviewing.value=true;try{prepareOutput(awai
 const beginEditOutput=()=>{draftTitle.value=currentOutput.value?.title||'';draftText.value=currentOutput.value?.output_text||'';editingOutput.value=true}
 const cancelEditOutput=()=>{editingOutput.value=false}
 const saveOutput=async()=>{if(!draftTitle.value.trim()||!draftText.value.trim())return ElMessage.warning('标题和正文不能为空');savingOutput.value=true;try{prepareOutput(await updateWritingOutput(currentOutput.value.id,{title:draftTitle.value,output_text:draftText.value}));await loadOutputs();ElMessage.success('稿件和 Word 已更新')}catch(e){ElMessage.error(e.message)}finally{savingOutput.value=false}}
-const openOutput=async id=>{try{prepareOutput(await getWritingOutput(id))}catch(e){ElMessage.error(e.message)}}
+const openOutput = async id => {
+  const token = outputRequests.next()
+  try {
+    const row = await getWritingOutput(id)
+    if (outputRequests.isCurrent(token)) prepareOutput(row)
+  } catch (error) {
+    if (outputRequests.isCurrent(token)) ElMessage.error(error.message)
+  }
+}
+const followWritingRoute = () => {
+  if (!props.embedded || route.name !== 'writing') return
+  const { tab, outputId, profileId } = route.query
+  if (outputId) {
+    mode.value = 'outputs'
+    if (outputFilter.value) {
+      outputFilter.value = ''
+      loadOutputs().catch(error => ElMessage.error(error.message))
+    }
+    if (Number(outputId) !== currentOutput.value?.id) prepareOutput(null)
+    openOutput(Number(outputId))
+  } else if (['dna', 'clean', 'generate', 'outputs'].includes(tab)) {
+    mode.value = tab
+    if (tab === 'dna' && profileId) openProfile(Number(profileId))
+  }
+}
 const formatDate=value=>value?new Date(value).toLocaleDateString('zh-CN'):'—'
 // 离开页面后必须停止任务跟踪，否则 SSE + 1.8s 轮询会一直占用连接。
 const taskAbort = new AbortController()
-onMounted(()=>{if(props.embedded)loadAll()})
-watch(()=>route.query.outputId, async id=>{if(id&&props.embedded){outputFilter.value='';await loadOutputs();await openOutput(Number(id));mode.value='outputs'}})
-onUnmounted(()=>{taskAbort.abort()})
+onMounted(() => {
+  if (!props.embedded) return
+  loadAll()
+  followWritingRoute()
+})
+watch(() => [route.query.tab, route.query.outputId, route.query.profileId], followWritingRoute)
+onUnmounted(() => {
+  profileRequests.invalidate()
+  outputRequests.invalidate()
+  taskAbort.abort()
+})
 </script>
 
 <style scoped>.writing-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px;color:var(--study-text-secondary);font-size:var(--study-font-size-xs)}</style>

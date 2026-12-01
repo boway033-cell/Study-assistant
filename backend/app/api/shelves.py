@@ -1,14 +1,22 @@
 """虚拟书架 API：层级集合、多书架归属，不移动底层文件。"""
 from __future__ import annotations
 
+from contextlib import ExitStack
+from tempfile import TemporaryFile
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
+from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.models import Book, Shelf, shelf_books
 from backend.app.services.research_archive import delete_scope_archive
+from backend.app.services.shelf_export import write_shelf_export
 
 router = APIRouter(prefix="/api/shelves", tags=["shelves"])
 
@@ -57,6 +65,35 @@ def list_shelves(db: Session = Depends(get_db)):
                              .group_by(shelf_books.c.shelf_id)).all())
     rows = db.scalars(select(Shelf).order_by(Shelf.order_index, Shelf.created_at)).all()
     return [_row(row, counts.get(row.id, 0)) for row in rows]
+
+
+@router.get("/{shelf_id}/export", response_class=StreamingResponse)
+def export_shelf(shelf_id: int, db: Session = Depends(get_db)):
+    """Download the direct shelf members and their reading records as a ZIP."""
+    with ExitStack() as cleanup:
+        try:
+            bundle = cleanup.enter_context(TemporaryFile(mode="w+b", dir=settings.data_dir))
+            name = write_shelf_export(db, shelf_id, bundle)
+        except OSError as exc:
+            raise HTTPException(500, "无法生成资料包，请检查本地磁盘空间和文件权限") from exc
+        if name is None:
+            raise HTTPException(404, "书架不存在")
+        size = bundle.tell()
+        bundle.seek(0)
+
+        def stream():
+            with bundle:
+                yield from iter(lambda: bundle.read(1024 * 1024), b"")
+
+        response = StreamingResponse(
+            stream(),
+            media_type="application/zip",
+            headers={"Content-Disposition": f"attachment; filename=shelf-{shelf_id}.zip; filename*=UTF-8''{quote(name, safe='')}",
+                     "Content-Length": str(size), "Content-Encoding": "identity", "Cache-Control": "no-store"},
+            background=BackgroundTask(bundle.close),
+        )
+        cleanup.pop_all()  # The response now owns the temporary file.
+        return response
 
 
 @router.post("", status_code=201)

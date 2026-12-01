@@ -17,6 +17,10 @@
       <button v-for="item in auditTypes" :key="item.key" :class="[{active:activeType===item.key},categoryFor(item).severity]" @click="activeType=item.key"><span>{{ item.label }}</span><b>{{ categoryFor(item).count }}</b></button>
     </nav>
 
+    <p v-if="pendingTaskIds.size" class="health-boundary" role="status">
+      {{ trackingFailed ? '暂时无法刷新解析任务，稍后会自动重试。' : `正在跟踪 ${pendingTaskIds.size} 项解析任务，结束后自动复检。` }}
+    </p>
+    <el-alert v-if="loadError" type="warning" :closable="false" show-icon :title="loadError" />
     <section class="issue-ledger" v-loading="loading" aria-live="polite">
       <header><div><h2>{{ activeLabel }}</h2><p>每一项都给出本地检查依据和可执行的恢复路径。</p></div><div class="ledger-actions"><el-checkbox :model-value="allVisibleSelected" :indeterminate="someVisibleSelected" @change="toggleVisible">选择当前</el-checkbox><el-button :disabled="!selectedIds.length || selectedIds.length > 100" :loading="batchRepairing" type="primary" plain @click="repairSelected">处理所选 {{ selectedIds.length || '' }}</el-button><span>{{ selectedIds.length > 100 ? '单次最多 100 项' : `${filteredItems.length} 项` }}</span></div></header>
       <article v-for="item in filteredItems" :key="item.id" class="issue-row">
@@ -27,7 +31,7 @@
           <el-button v-else @click="openAction(item)">{{ item.action_label }}</el-button>
         </div>
       </article>
-      <StudyEmptyState v-if="!loading&&!filteredItems.length" title="当前范围没有这类问题" description="健康检查不会自动删除重复资料，也不会擅自重写目录或锚点。" />
+      <StudyEmptyState v-if="health.checked_at && !loading && !filteredItems.length" title="当前范围没有这类问题" description="健康检查不会自动删除重复资料，也不会擅自重写目录或锚点。" />
     </section>
     <p class="health-boundary">{{ health.boundary }}</p>
     <el-dialog v-model="batchPreviewOpen" title="确认处理所选健康问题" width="min(640px,94vw)" append-to-body>
@@ -42,14 +46,23 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getKnowledgeBaseHealth, repairKnowledgeBaseHealth } from '../api'
-import { notifyTaskSubmitted, taskCenter } from '../stores/taskCenter'
+import { getKnowledgeBaseHealth, listTasks, repairKnowledgeBaseHealth } from '../api'
+import { notifyTaskSubmitted } from '../stores/taskCenter'
+import { createSequencer } from '../utils/requestSequencer'
+import { isActiveTask } from '../utils/taskDestination'
 import StudyEmptyState from '../components/StudyEmptyState.vue'
 
-const router=useRouter(),loading=ref(false),repairingId=ref(''),activeType=ref('all'),selectedIds=ref([]),batchRepairing=ref(false),batchPreviewOpen=ref(false),pendingTaskIds=ref([]),objectDialog=ref(false),objectIssue=ref(null)
+const router=useRouter(),loading=ref(false),repairingId=ref(''),activeType=ref('all'),selectedIds=ref([]),batchRepairing=ref(false),batchPreviewOpen=ref(false),objectDialog=ref(false),objectIssue=ref(null)
+const pendingTaskIds = ref(new Set())
+const trackingFailed = ref(false)
+const loadError = ref('')
+const healthRequests = createSequencer()
+const controller = new AbortController()
+let pollTimer = null
+let polling = false
 const auditTypes=[
   {key:'unparsed',label:'未解析',severity:'danger'},
   {key:'low_quality_ocr',label:'低质量 OCR',severity:'warning'},
@@ -67,17 +80,92 @@ const scoreTone=computed(()=>health.value.score>=90?'good':health.value.score>=7
 const checkedAt=computed(()=>health.value.checked_at?`上次 ${new Date(health.value.checked_at).toLocaleString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`:'尚未检查')
 const allVisibleSelected=computed(()=>filteredItems.value.length>0&&filteredItems.value.every(item=>selectedIds.value.includes(item.id)))
 const someVisibleSelected=computed(()=>!allVisibleSelected.value&&filteredItems.value.some(item=>selectedIds.value.includes(item.id)))
-const loadHealth=async()=>{loading.value=true;try{health.value=await getKnowledgeBaseHealth();selectedIds.value=selectedIds.value.filter(id=>health.value.items.some(item=>item.id===id))}catch(error){ElMessage.error(`健康检查失败：${error.message}`)}finally{loading.value=false}}
+const loadHealth = async () => {
+  if (controller.signal.aborted) return
+  const token = healthRequests.next()
+  loading.value = true
+  try {
+    const result = await getKnowledgeBaseHealth({ signal: controller.signal })
+    if (!healthRequests.isCurrent(token)) return
+    health.value = result
+    loadError.value = ''
+    const issueIds = new Set(result.items.map(item => item.id))
+    selectedIds.value = selectedIds.value.filter(id => issueIds.has(id))
+  } catch (error) {
+    if (healthRequests.isCurrent(token)) loadError.value = `健康检查失败：${error.message}`
+  } finally {
+    if (healthRequests.isCurrent(token)) loading.value = false
+  }
+}
 const evidenceText=evidence=>{if(!evidence||!Object.keys(evidence).length)return '本地结构与档案字段检查';const labels={status:'状态',chunk_count:'文本块',average_chars_per_page:'每页平均字符',replacement_ratio:'乱码比例',chapter_count:'目录项',duplicate_of:'疑似重复于',count:'失效数量'};return Object.entries(evidence).filter(([key,value])=>value!==null&&key!=='file_hash'&&key!=='objects').map(([key,value])=>`${labels[key]||key}：${value}`).join(' · ')}
 const toggleVisible=value=>{const visible=new Set(filteredItems.value.map(item=>item.id));selectedIds.value=value?[...new Set([...selectedIds.value,...visible])]:selectedIds.value.filter(id=>!visible.has(id))}
-const runRepair=async ids=>{const result=await repairKnowledgeBaseHealth(ids);const taskIds=(result.results||[]).filter(item=>item.status==='submitted'&&item.task_id).map(item=>item.task_id);if(taskIds.length){pendingTaskIds.value=[...new Set([...pendingTaskIds.value,...taskIds])];notifyTaskSubmitted()}const manual=(result.results||[]).filter(item=>item.status==='manual_required').length;ElMessage.success(`已提交 ${result.submitted||0} 项，自动修复 ${result.repaired||0} 项${manual?`，${manual} 项需人工确认`:''}`);await loadHealth();return result}
+const scheduleTaskCheck = (delay = 4000) => {
+  if (controller.signal.aborted || polling || pollTimer !== null || !pendingTaskIds.value.size) return
+  pollTimer = window.setTimeout(checkRepairTasks, delay)
+}
+const checkRepairTasks = async () => {
+  pollTimer = null
+  polling = true
+  const ids = [...pendingTaskIds.value]
+  try {
+    const requests = []
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      requests.push(listTasks({ task_ids: ids.slice(offset, offset + 100) }, { signal: controller.signal, timeout: 8000 }))
+    }
+    const batches = await Promise.all(requests)
+    if (controller.signal.aborted) return
+    trackingFailed.value = false
+    const statuses = new Map(batches.flatMap(batch => batch.items).map(task => [task.task_id, task]))
+    let finished = 0
+    let unsuccessful = 0
+    for (const id of ids) {
+      const task = statuses.get(id)
+      if (task && isActiveTask(task)) continue
+      pendingTaskIds.value.delete(id)
+      finished += 1
+      if (task?.status !== 'done') unsuccessful += 1
+    }
+    if (unsuccessful) ElMessage.warning(`${unsuccessful} 项解析任务未成功完成，可在任务中心查看记录。`)
+    if (finished) await loadHealth()
+  } catch {
+    if (!controller.signal.aborted) trackingFailed.value = true
+  } finally {
+    polling = false
+    scheduleTaskCheck()
+  }
+}
+const runRepair = async ids => {
+  const result = await repairKnowledgeBaseHealth(ids)
+  const items = result.results || []
+  const taskIds = items.filter(item => item.task_id && ['submitted', 'already_running'].includes(item.status)).map(item => item.task_id)
+  if (taskIds.length) notifyTaskSubmitted()
+  if (controller.signal.aborted) return
+  for (const id of taskIds) pendingTaskIds.value.add(id)
+  scheduleTaskCheck(0)
+  const manual = items.filter(item => item.status === 'manual_required').length
+  const failed = items.filter(item => ['failed', 'gone', 'invalid'].includes(item.status))
+  const summary = [
+    result.submitted && `已提交 ${result.submitted} 项`,
+    result.repaired && `已自动修复 ${result.repaired} 项`,
+    taskIds.length > result.submitted && `正在跟踪 ${new Set(taskIds).size} 项解析任务`,
+    manual && `${manual} 项需人工确认`,
+    failed.length && `${failed.length} 项无法处理（${failed[0].message}）`,
+  ].filter(Boolean).join('，')
+  if (failed.length || manual) ElMessage.warning(summary)
+  else ElMessage.success(summary || '检查已更新')
+  await loadHealth()
+}
 const repairOne=async item=>{repairingId.value=item.id;try{await runRepair([item.id])}catch(error){ElMessage.error(error.message)}finally{repairingId.value=''}}
 const repairSelected=()=>{if(selectedIds.value.length&&selectedIds.value.length<=100)batchPreviewOpen.value=true}
 const confirmBatchRepair=async()=>{batchRepairing.value=true;try{await runRepair([...selectedIds.value]);batchPreviewOpen.value=false}catch(error){ElMessage.error(error.message)}finally{batchRepairing.value=false}}
 const showObjects=item=>{objectIssue.value=item;objectDialog.value=true}
 const openAction=item=>router.push(item.action_path)
 onMounted(loadHealth)
-watch(()=>taskCenter.items.map(task=>`${task.id}:${task.status}`).join('|'),()=>{if(!pendingTaskIds.value.length)return;const finished=taskCenter.items.filter(task=>pendingTaskIds.value.includes(task.id)&&['done','failed','cancelled'].includes(task.status)).map(task=>task.id);if(finished.length){pendingTaskIds.value=pendingTaskIds.value.filter(id=>!finished.includes(id));loadHealth()}})
+onUnmounted(() => {
+  healthRequests.invalidate()
+  controller.abort()
+  window.clearTimeout(pollTimer)
+})
 </script>
 
 <style scoped>

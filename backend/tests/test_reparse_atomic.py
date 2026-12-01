@@ -250,10 +250,11 @@ def test_activation_failure_rolls_back_content_fts_and_refs(monkeypatch):
         db.close()
 
 
-@pytest.mark.parametrize("outcome", ["failure", "cancel", "success"])
+@pytest.mark.parametrize("outcome", ["failure", "cancel", "success", "late_cancel"])
 def test_reparse_layout_changes_only_on_activation(tmp_path, monkeypatch, outcome):
     from backend.app.services.parser import ParseResult
     from backend.app.services.parser.structured import StructuredDocument
+    from backend.app.services.rag import vector
     from backend.app.worker import import_task
 
     monkeypatch.setattr(book_lifecycle.settings, "structured_dir", tmp_path)
@@ -279,8 +280,18 @@ def test_reparse_layout_changes_only_on_activation(tmp_path, monkeypatch, outcom
         return result
 
     monkeypatch.setattr(import_task, "activate_staged_version", activate)
-    if outcome == "success":
-        asyncio.run(import_task.run_import(record, book_id))
+    if outcome == "late_cancel":
+        def is_enabled():
+            record.cancel_requested = True  # The active version has already been committed.
+            return True
+
+        monkeypatch.setattr(vector, "is_enabled", is_enabled)
+        monkeypatch.setattr(vector, "delete_book_vectors", lambda *_: None)
+        monkeypatch.setattr(vector, "upsert_chunks", lambda *_: None)
+
+    if outcome in {"success", "late_cancel"}:
+        result = asyncio.run(import_task.run_import(record, book_id))
+        assert result["source_version_uid"]
     else:
         expected = RuntimeError if outcome == "failure" else import_task.TaskCancelled
         with pytest.raises(expected):
@@ -292,7 +303,7 @@ def test_reparse_layout_changes_only_on_activation(tmp_path, monkeypatch, outcom
         assert book.staging_source_version_id is None
         assert StructuredDocument.load_json(legacy_path).backend == "old-layout"
         path = book_lifecycle.active_layout_path(db, book)
-        if outcome == "success":
+        if outcome in {"success", "late_cancel"}:
             assert path != legacy_path
             assert StructuredDocument.load_json(path).backend == "new-layout"
             path.unlink()

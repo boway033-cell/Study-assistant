@@ -2,7 +2,8 @@
 # 只在用户打开 start.bat / .url / study-assistant:// 时启动，不设置开机常驻。
 param(
     [string]$TargetUri = "",
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$WorkspaceOnly
 )
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
@@ -14,6 +15,7 @@ $runtimeUrlFile = Join-Path $runtimeDir "server.url"
 $launchLog = Join-Path $runtimeDir "launcher.log"
 $mutex = $null
 $hasMutex = $false
+if ($NoBrowser) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
 
 function Write-LauncherLog([string]$message) {
     try {
@@ -25,6 +27,10 @@ function Write-LauncherLog([string]$message) {
 
 function Show-StartupError([string]$message) {
     Write-LauncherLog "ERROR $message"
+    if ($NoBrowser) {
+        [Console]::Error.WriteLine($message)
+        return
+    }
     try {
         $shell = New-Object -ComObject WScript.Shell
         [void]$shell.Popup($message, 0, "学习助手启动失败", 16)
@@ -33,16 +39,12 @@ function Show-StartupError([string]$message) {
 
 function Test-StudyAssistant([int]$candidatePort) {
     try {
-        $response = Invoke-RestMethod -Uri "http://127.0.0.1:$candidatePort/api/health" -TimeoutSec 2
-        return $response.status -eq "ok" -and
+        $response = Invoke-RestMethod -Uri "http://127.0.0.1:$candidatePort/api/ready" -TimeoutSec 2
+        return $response.status -eq "ready" -and
             $response.app -eq "study-assistant" -and
-            [int]$response.api_revision -ge 15 -and
-            $response.capabilities.shelves_write -eq $true -and
-            $response.capabilities.knowledge_insights -eq $true -and
-            $response.capabilities.assistant_scopes -eq $true -and
-            $response.capabilities.research_source_audit -eq $true -and
-            $response.capabilities.qa_multiturn -eq $true -and
-            $response.capabilities.chinese_writing_style -eq "2026-09-26.2"
+            [int]$response.protocol -eq 1 -and
+            $response.library_id -match '^[a-f0-9]{32}$' -and
+            $response.frontend_build -match '^[a-f0-9]{64}$'
     } catch { return $false }
 }
 
@@ -51,6 +53,15 @@ function Get-ListeningProcessId([int]$candidatePort) {
         return Get-NetTCPConnection -LocalAddress "127.0.0.1" -LocalPort $candidatePort -State Listen -ErrorAction Stop |
             Select-Object -First 1 -ExpandProperty OwningProcess
     } catch { return $null }
+}
+
+function Test-WorkspaceProcess($listenerPid) {
+    if (-not $listenerPid) { return $false }
+    try {
+        $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $listenerPid" -ErrorAction Stop
+        $runnerArgument = '(?:^|\s)(?:"' + [regex]::Escape($runner) + '"|' + [regex]::Escape($runner) + ')(?:\s|$)'
+        return $process.CommandLine -match $runnerArgument
+    } catch { return $false }
 }
 
 function Get-StudyAssistantUrl([int]$candidatePort, [string]$requestedUri) {
@@ -76,7 +87,8 @@ function Complete-Launch([int]$candidatePort) {
         Set-Content -LiteralPath $runtimeUrlFile -Value $readyUrl -Encoding utf8
     } catch {}
     Write-LauncherLog "READY url=$readyUrl pid=$listenerPid"
-    if (-not $NoBrowser) { Start-Process $readyUrl }
+    if ($NoBrowser) { Write-Output $readyUrl }
+    else { Start-Process $readyUrl }
 }
 
 try {
@@ -91,13 +103,23 @@ try {
     # 一次性读取监听快照；逐端口调用 Get-NetTCPConnection 在部分 Windows 机器上会累计十余秒。
     $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)
 
-    # 复用 8000-8010 中已经健康运行的实例。
+    # Only reuse a process started from this checkout.
+    $workspaceStarting = $false
     foreach ($candidate in 8000..8010) {
-        $existingListener = $listeners | Where-Object { $_.LocalPort -eq $candidate } | Select-Object -First 1
-        if ($existingListener -and (Test-StudyAssistant $candidate)) {
-            Complete-Launch $candidate
-            exit 0
+        $existingListener = $listeners | Where-Object {
+            $_.LocalPort -eq $candidate -and $_.LocalAddress -eq "127.0.0.1"
+        } | Select-Object -First 1
+        if ($existingListener -and (Test-WorkspaceProcess $existingListener.OwningProcess)) {
+            if (Test-StudyAssistant $candidate) {
+                Complete-Launch $candidate
+                exit 0
+            }
+            $workspaceStarting = $true
         }
+    }
+    if ($workspaceStarting) {
+        Show-StartupError "此资料库的后台已经在运行，但前台或数据库尚未就绪。更新后请重启原后台，或查看 server.err.log。"
+        exit 1
     }
 
     if (-not (Test-Path -LiteralPath $py) -or -not (Test-Path -LiteralPath $runner)) {
@@ -121,21 +143,20 @@ try {
     Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
     Write-LauncherLog "START port=$port root=$root"
 
-    # WMI 创建独立 pythonw 进程，调用协议的浏览器或 PowerShell 退出后服务仍继续运行。
-    $commandLine = '"' + $py + '" "' + $runner + '" ' + $port
-    $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-        CommandLine = $commandLine
-        CurrentDirectory = $root
-    }
-    if ($created.ReturnValue -ne 0) {
-        Show-StartupError "Windows 无法创建学习助手进程（代码 $($created.ReturnValue)）。"
+    # Start the hidden backend with the current user's permissions.
+    try {
+        Start-Process -FilePath $py -ArgumentList ('"' + $runner + '" ' + $port) `
+            -WorkingDirectory $root -WindowStyle Hidden -ErrorAction Stop
+    } catch {
+        Show-StartupError ("Windows 无法创建学习助手进程。" + $_.Exception.Message)
         exit 1
     }
 
     # 不依赖包装进程 PID；只以本应用健康检查与真实监听 PID 为准。
-    for ($i = 0; $i -lt 75; $i++) {
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    while ($elapsed.Elapsed.TotalSeconds -lt 75) {
         Start-Sleep -Seconds 1
-        if (Test-StudyAssistant $port) {
+        if ((Test-WorkspaceProcess (Get-ListeningProcessId $port)) -and (Test-StudyAssistant $port)) {
             Complete-Launch $port
             exit 0
         }

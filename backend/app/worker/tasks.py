@@ -23,6 +23,10 @@ from backend.app.core.config import settings as app_settings
 
 logger = logging.getLogger(__name__)
 
+ACTIVE_TASK_STATUSES = ("pending", "running", "cancelling")
+TERMINAL_TASK_STATUSES = ("done", "failed", "cancelled")
+IMPORT_TASK_NAMES = ("import", "reimport")
+
 _task_registry: dict[str, "TaskRecord"] = {}
 # registry 由后台 loop 线程与 FastAPI 请求线程共同访问：遍历期间被插入会抛
 # "dictionary changed size during iteration"，而该异常发生在 _worker 的 finally 中，
@@ -55,6 +59,7 @@ class TaskRecord:
     cancel_requested: bool = False
     budget_max_tokens: int = 0
     budget_max_calls: int = 0
+    _state_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
     _last_persist_at: float = field(default=0.0, repr=False)
     _coro: "Callable[[TaskRecord], Awaitable[Any]] | None" = field(default=None, repr=False)
 
@@ -64,7 +69,7 @@ def _release_completed_tasks() -> None:
     with _TASK_REGISTRY_LOCK:
         completed = [
             task_id for task_id, task in _task_registry.items()
-            if task.status in ("done", "failed", "cancelled")
+            if task.status in TERMINAL_TASK_STATUSES
         ]
         for task_id in completed[:-_MAX_COMPLETED_IN_MEMORY]:
             _task_registry.pop(task_id, None)
@@ -152,10 +157,14 @@ async def _worker(queue: asyncio.Queue) -> None:
     while True:
         record: TaskRecord = await queue.get()
         try:
-            if record.cancel_requested or record.status == "cancelled":
-                raise TaskCancelled("任务已由用户取消")
-            record.status = "running"
-            _persist(record)
+            with record._state_lock:
+                if record.status == "cancelled":
+                    continue
+                record.status = "running"
+                record.error = None
+                if record.retry_count:
+                    record.message = f"正在重试（{record.retry_count}/{record.max_retries}）"
+                _persist(record)
             if record._coro is not None:
                 if record.name in _RESOURCE_HEAVY_TASKS:
                     record.result = await record._coro(record)
@@ -171,36 +180,32 @@ async def _worker(queue: asyncio.Queue) -> None:
                         record.result = await record._coro(record)
                     finally:
                         current_budget.reset(token)
-            if record.cancel_requested:
-                raise TaskCancelled("任务已由用户取消")
-            record.status = "done"
-            record.progress = 1.0
-            record.stage = "done"
-            record.message = "已完成"
-            _persist(record)
-        except TaskCancelled as e:
-            record.status = "cancelled"
-            record.message = str(e)
-            record.error = None
-            _persist(record)
-        except Exception as e:  # noqa: BLE001
-            if record.retry_count < record.max_retries and _should_retry(e):
-                # 自动重试：间隔递增（3s, 6s, 9s...）
-                record.retry_count += 1
-                record.status = "pending"
-                record.error = f"重试中({record.retry_count}/{record.max_retries}): {e}"
+            with record._state_lock:
+                record.status = "done"
+                record.progress = 1.0
+                record.stage = "done"
+                record.message = "已完成"
                 _persist(record)
-                import asyncio as _aio
-                await _aio.sleep(3 * record.retry_count)
-                # 重新入队
-                await queue.put(record)
-            else:
-                record.status = "failed"
-                record.error = str(e)
+        except TaskCancelled as e:
+            with record._state_lock:
+                record.status = "cancelled"
+                record.message = str(e)
+                record.error = None
+                _persist(record)
+        except Exception as e:  # noqa: BLE001
+            with record._state_lock:
+                if not record.cancel_requested and record.retry_count < record.max_retries and _should_retry(e):
+                    record.retry_count += 1
+                    record.status = "pending"
+                    record.message = f"等待重试（{record.retry_count}/{record.max_retries}）"
+                    asyncio.get_running_loop().call_later(3 * record.retry_count, queue.put_nowait, record)
+                else:
+                    record.status = "failed"
+                    record.error = str(e)
                 _persist(record)
         finally:
             try:
-                if record.status in ("done", "failed", "cancelled"):
+                if record.status in TERMINAL_TASK_STATUSES:
                     record._coro = None
                     _release_completed_tasks()
             except Exception:  # noqa: BLE001
@@ -256,7 +261,8 @@ def submit(name: str, coro_factory: Callable[[TaskRecord], Awaitable[Any]],
     )
     with _TASK_REGISTRY_LOCK:
         _task_registry[record.id] = record
-    _persist(record)
+    with record._state_lock:
+        _persist(record)
     # 入队后由对应资源通道的 worker 消费；同一模型另有全局并发上限。
     asyncio.run_coroutine_threadsafe(_queue_for(name).put(record), _loop_for(name))
     return record
@@ -282,7 +288,7 @@ def submit_unique_batch(
     names = {name, *conflicting_names}
     with _TASK_REGISTRY_LOCK:
         active = {task.book_id for task in _task_registry.values()
-                  if task.name in names and task.status in {"pending", "running", "cancelling"}}
+                  if task.name in names and task.status in ACTIVE_TASK_STATUSES}
         duplicate = next((book_id for book_id, _ in jobs if book_id in active), None)
         if duplicate is not None:
             raise DuplicateTaskError(f"资料 {duplicate} 已有同类任务在排队或运行")
@@ -295,7 +301,8 @@ def submit_unique_batch(
         for record in records:
             _task_registry[record.id] = record
     for record in records:
-        _persist(record)
+        with record._state_lock:
+            _persist(record)
         asyncio.run_coroutine_threadsafe(_queue_for(name).put(record), _loop_for(name))
     return records
 
@@ -319,7 +326,7 @@ def has_active_task(name: str, book_id: int) -> bool:
     """
     with _TASK_REGISTRY_LOCK:
         return any(task.name == name and task.book_id == book_id
-                   and task.status in {"pending", "running", "cancelling"}
+                   and task.status in ACTIVE_TASK_STATUSES
                    for task in _task_registry.values())
 
 
@@ -359,19 +366,25 @@ class TaskCancelled(RuntimeError):
 def cancel_task(task_id: str) -> TaskRecord | None:
     """请求取消排队中或运行中的任务，并持久化取消状态。"""
     record = _task_registry.get(task_id)
-    managed_in_process = record is not None
     if record is None:
         record = get_task(task_id)
-        if record is None:
-            return None
+        if record is None or record.status in TERMINAL_TASK_STATUSES:
+            return record
         with _TASK_REGISTRY_LOCK:
-            _task_registry[task_id] = record
-    if record.status in ("done", "failed", "cancelled"):
-        return record
-    record.cancel_requested = True
-    record.status = "cancelling" if managed_in_process and record.status == "running" else "cancelled"
-    record.message = "正在安全停止，已完成的页面缓存会保留" if record.status == "cancelling" else "任务已取消"
-    _persist(record)
+            record = _task_registry.setdefault(task_id, record)
+    with record._state_lock:
+        if record.status in TERMINAL_TASK_STATUSES or record.status == "cancelling":
+            return record
+        record.cancel_requested = True
+        record.error = None
+        if record._coro is not None and record.status == "running":
+            record.status = "cancelling"
+            record.message = "正在等待任务安全停止"
+        else:
+            record.status = "cancelled"
+            record.message = "任务已取消"
+            record._coro = None
+        _persist(record)
     return record
 
 
@@ -387,21 +400,17 @@ def retry_task(task_id: str) -> TaskRecord:
             raise ValueError("任务不存在")
         if row.status not in ("failed", "cancelled"):
             raise ValueError("只有失败或已取消的任务可以重试")
-        if row.name not in ("import", "reimport"):
+        if row.name not in IMPORT_TASK_NAMES:
             raise ValueError("该 AI 生成任务不能自动重放，请回到原工作区重新提交")
         book = db.get(Book, row.book_id)
         if book is None:
             raise ValueError("原资料已不存在，无法重试")
-        # 重解析重试期间旧版本仍可用：不要把它改回 pending，否则阅读器与问答
-        # 会把一本已就绪的书当成"解析中"。
-        if not book.active_source_version_id:
-            book.status = "pending"
-            book.error_msg = None
-        db.commit()
         book_id = book.id
     finally:
         db.close()
-    return submit("reimport", lambda record: run_import(record, book_id), book_id=book_id)
+    # 解析真正开始时由 run_import 更新书籍状态；排队和排队取消保留原状态。
+    return submit_unique("reimport", lambda record: run_import(record, book_id), book_id,
+                         conflicting_names=("import",))
 
 
 import time as _time
@@ -416,24 +425,24 @@ def update_progress(
     message: str = "",
     *,
     force: bool = False,
+    cancellable: bool = True,
 ) -> None:
-    if record.cancel_requested:
-        # 取消提示要贴合任务类型。这条早期只为 PDF 解析/OCR 而写，
-        # 现在研读、报告、写作 DNA、PPT 等任务共用同一函数，
-        # 不能一律告诉用户"页面缓存会复用"。
-        if record.name in {"import", "reimport"}:
-            raise TaskCancelled("任务已取消；已完成的页面缓存会在下次解析时复用")
-        raise TaskCancelled("任务已取消；已完成的部分结果会保留，可稍后继续")
-    record.progress = progress
-    if stage:
-        record.stage = stage
-    if message:
-        record.message = message
-    # 定期持久化进度到 DB（避免中断后丢失进度信息）
-    now = _time.time()
-    if force or now - record._last_persist_at >= _PERSIST_INTERVAL:
-        record._last_persist_at = now
-        _persist(record)
+    with record._state_lock:
+        # 任务只在检查点确认取消。正常返回时，结果可能已保存，按完成处理。
+        if cancellable and record.cancel_requested:
+            if record.name in IMPORT_TASK_NAMES:
+                raise TaskCancelled("任务已取消；已完成的页面缓存会在下次解析时复用")
+            raise TaskCancelled("任务已取消；已保存的结果会保留")
+        record.progress = progress
+        if stage:
+            record.stage = stage
+        if message:
+            record.message = message
+        # 定期持久化进度到 DB（避免中断后丢失进度信息）
+        now = _time.time()
+        if force or now - record._last_persist_at >= _PERSIST_INTERVAL:
+            record._last_persist_at = now
+            _persist(record)
 
 
 def recover_pending_tasks() -> list[str]:
@@ -477,6 +486,7 @@ def recover_pending_tasks() -> list[str]:
                 from backend.app.worker.import_task import run_import
                 record = TaskRecord(
                     id=row.id, name=row.name or "import", book_id=row.book_id, status="pending",
+                    message="服务已恢复，等待继续解析",
                     _coro=lambda rec, bid=row.book_id: run_import(rec, bid),
                 )
                 with _TASK_REGISTRY_LOCK:
@@ -497,5 +507,5 @@ def recover_pending_tasks() -> list[str]:
         finally:
             db.close()
     except Exception:  # noqa: BLE001
-        pass
+        logger.exception("恢复后台任务失败")
     return recovered

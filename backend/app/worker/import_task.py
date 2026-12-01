@@ -394,7 +394,7 @@ async def run_import(record: TaskRecord, book_id: int) -> dict:
         # 不回滚已经原子切换完成的正文/索引版本。
         from backend.app.services.rag import vector
         if vector.is_enabled():
-            update_progress(record, 0.94, "vectorizing", "正在向量化（首次需下载嵌入模型）...")
+            update_progress(record, 0.94, "vectorizing", "正文已更新，正在重建向量索引…", cancellable=False)
             try:
                 vector.delete_book_vectors(book_id)
                 vector.upsert_chunks(book_id, [

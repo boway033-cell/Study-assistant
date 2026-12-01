@@ -235,15 +235,15 @@ def test_fallback_app_ports_can_create_shelves():
     assert payload["capabilities"]["chinese_writing_style"] == "2026-09-26.2"
 
 
-def test_runtime_launcher_rejects_backends_without_knowledge_insights():
+def test_runtime_launcher_requires_ready_workspace():
     root = Path(__file__).resolve().parents[2]
     launcher = (root / "scripts" / "runtime" / "auto_start.ps1").read_text(encoding="utf-8")
 
-    assert "[int]$response.api_revision -ge 15" in launcher
-    assert "$response.capabilities.qa_multiturn -eq $true" in launcher
-    assert "$response.capabilities.knowledge_insights -eq $true" in launcher
-    assert "$response.capabilities.assistant_scopes -eq $true" in launcher
-    assert '$response.capabilities.chinese_writing_style -eq "2026-09-26.2"' in launcher
+    assert "/api/ready" in launcher
+    assert "[int]$response.protocol -eq 1" in launcher
+    assert "$response.library_id -match" in launcher
+    assert "$response.frontend_build -match" in launcher
+    assert "Test-WorkspaceProcess $existingListener.OwningProcess" in launcher
 
 
 def test_public_deck_excludes_unknown_rights_figures():

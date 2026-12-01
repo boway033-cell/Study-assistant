@@ -25,6 +25,10 @@ node_modules/
 frontend/dist/
 frontend/dist.pre-*/
 
+# Windows desktop build products
+/desktop/.build/
+/release-builds/
+
 # IDE
 .idea/
 .vscode/

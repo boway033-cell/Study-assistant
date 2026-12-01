@@ -599,7 +599,15 @@ def _create_rapid_engine():
         from rapidocr import RapidOCR
     except ImportError:
         from rapidocr_onnxruntime import RapidOCR
-    return RapidOCR(**_rapid_engine_kwargs())
+        return RapidOCR(**_rapid_engine_kwargs())
+
+    from backend.app.core.config import settings
+    params = {"Global.use_cls": settings.ocr_use_angle_cls}
+    if settings.ocr_onnx_intra_threads > 0:
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = settings.ocr_onnx_intra_threads
+    if settings.ocr_onnx_inter_threads > 0:
+        params["EngineConfig.onnxruntime.inter_op_num_threads"] = settings.ocr_onnx_inter_threads
+    return RapidOCR(params=params)
 
 
 def _get_rapid_engine():
@@ -731,7 +739,7 @@ def _cache_rapid_layout(cache_dir: Path | None, page_no: int, result, width: int
     for row in result:
         try:
             points, text = row[0], str(row[1] or "").strip()
-            if not points or not text:
+            if points is None or len(points) == 0 or not text:
                 continue
             xs, ys = [float(p[0]) for p in points], [float(p[1]) for p in points]
             x0, x1 = max(0.0, min(xs)), min(float(width), max(xs))

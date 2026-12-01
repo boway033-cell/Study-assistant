@@ -12,6 +12,9 @@ import shutil
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy import text
 
 from backend.app.core.config import settings
 from backend.app.core.database import engine
@@ -29,6 +32,20 @@ CREATE TABLE IF NOT EXISTS app_metadata (
   updated_at TEXT NOT NULL
 )
 """
+
+
+def ensure_library_id() -> str:
+    """Identify the library across launches and SQLite backups."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql(_METADATA_TABLE_SQL)
+        conn.execute(text("""
+            INSERT INTO app_metadata(key, value, updated_at)
+            VALUES ('library_id', :value, :updated_at)
+            ON CONFLICT(key) DO NOTHING
+        """), {"value": uuid4().hex, "updated_at": datetime.now().isoformat()})
+        return conn.execute(text(
+            "SELECT value FROM app_metadata WHERE key = 'library_id'"
+        )).scalar_one()
 
 
 def _sqlite_backup(source_path: Path, destination_path: Path) -> None:

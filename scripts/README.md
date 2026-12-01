@@ -11,7 +11,7 @@
 - `benchmark_large_library.py`：在临时 SQLite 中运行合成容量基准，不接触用户数据库。
 - `evaluate_retrieval.py`：运行版本化固定检索集并输出 Recall、MRR、引用与拒答指标。
 - `ui_route_smoke.py`：对独立测试实例执行桌面与移动端关键路由只读巡检。
-- `capture_product_screenshots.py`：在临时虚构资料库中重拍 README 的 11 张产品截图，包含助手问答和模型设置；演示回答为预置样例，不调用云端模型。全部截图与 26 项桌面 / 移动端路由检查通过后才替换仓库素材。
+- `capture_product_screenshots.py` 使用临时虚构资料库，为项目首页与界面图册重拍 18 张界面图，并用实际界面生成产品总览。回答使用预置样例。全部截图与 26 项桌面和移动端路由检查通过后才替换素材。
 - `library_ui_smoke.cjs`：拦截 API 并使用虚构数据，检查 24 组资料库布局、菜单、机械按键及界面配置，不访问用户知识库。需要 Node.js、Playwright 和浏览器；Windows 使用 Microsoft Edge，其他平台使用 Playwright Chromium。
 
 常用命令：

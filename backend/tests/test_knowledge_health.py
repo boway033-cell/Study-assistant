@@ -107,6 +107,48 @@ def test_health_batch_repair_returns_safe_manual_routes():
         db.delete(book); db.commit(); db.close()
 
 
+def test_batch_repair_only_reuses_parse_jobs_and_submits_once_per_book(monkeypatch):
+    from backend.app.api import books as books_api
+    from backend.app.core.database import SessionLocal
+    from backend.app.models import Book, ImportTask
+
+    submitted = []
+
+    def submit_reparse(book_id, _db):
+        submitted.append(book_id)
+        return {"task_id": "new-parse"}
+
+    monkeypatch.setattr(books_api, "reparse_book", submit_reparse)
+    monkeypatch.setattr(books_api, "list_tasks", lambda: [])
+    with SessionLocal() as db:
+        book = Book(title="repair with concurrent AI", file_path="repair.pdf", file_type="pdf", status="failed")
+        other = Book(title="repair already pending", file_path="other.pdf", file_type="pdf", status="failed")
+        db.add_all([book, other])
+        db.flush()
+        book_ids = [book.id, other.id]
+        task_ids = ["health-ai-running", "health-already-parsing"]
+        db.add_all([
+            ImportTask(id=task_ids[0], book_id=book.id, name="deep", status="running"),
+            ImportTask(id=task_ids[1], book_id=other.id, name="import", status="pending"),
+        ])
+        db.commit()
+        try:
+            response = books_api.repair_health_issues(books_api.HealthRepairReq(issue_ids=[
+                f"unparsed:{book_ids[0]}", f"low_quality_ocr:{book_ids[0]}", f"unparsed:{book_ids[1]}",
+            ]), db)
+            assert submitted == [book_ids[0]]
+            assert response["submitted"] == 1
+            assert [(item["status"], item["task_id"]) for item in response["results"]] == [
+                ("submitted", "new-parse"),
+                ("already_running", "new-parse"),
+                ("already_running", "health-already-parsing"),
+            ]
+        finally:
+            db.query(ImportTask).filter(ImportTask.id.in_(task_ids)).delete()
+            db.query(Book).filter(Book.id.in_(book_ids)).delete()
+            db.commit()
+
+
 def test_broken_knowledge_anchor_does_not_repair_a_valid_annotation():
     from sqlalchemy import delete
 

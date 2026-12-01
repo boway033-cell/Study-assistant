@@ -9,9 +9,12 @@ import unicodedata
 from backend.app.models import Book, Chunk, KnowledgeNote
 from backend.app.services.writing_citations import ANCHOR_RE
 
-AUDIT_VERSION = "original-evidence-v1"
+AUDIT_VERSION = "original-evidence-v2"
+AUDIT_OUTPUT_CHARS = 10000  # Planning allowance for quotes and structured scope checks.
 MAX_SOURCES = 24
 MAX_EVIDENCE_CHARS = 26000
+_SCOPE_DIMENSIONS = {"population", "comparison", "outcome", "time", "causal_design", "uncertainty"}
+_SCOPE_VERDICT_ORDER = {"insufficient": 0, "mismatch": 1, "aligned": 2}
 
 
 def text_hash(text: str) -> str:
@@ -105,12 +108,18 @@ def audit_messages(draft: str, packet: dict, mode: str, citation_notes: list[dic
             '"status":"supported|partial|needs_review|unsupported","confidence":"high|medium|low",'
             '"synthesis_relation":"consensus|complementary|conflict|single_source|unresolved",'
             '"evidence_quality":"high|moderate|low|very_low|not_assessed","reason":"证据如何支持或限制主张",'
-            '"counterpoint":"反例或边界"}。'
+            '"counterpoint":"反例或边界","scope_checks":[{"dimension":"population|comparison|outcome|time|causal_design|uncertainty",'
+            '"verdict":"aligned|mismatch|insufficient","source_ref":"已有配套引文的书籍原文锚点",'
+            '"observation":"原文与主张的具体差异或支持依据，60字内","revision":"缩小结论或补查的具体材料，50字内"}]}。'
             "对每项主张区分资料事实、作者解释和文章推断；不能以引文存在代替支持性判断。"
             "用户笔记只能证明用户记下的观点，不能据此认定书籍原作者作出相同结论。"
             "evidence_quotes只摘取所给原文，允许合理的空格和标点差异，不补造，不引用阅读摘要；"
-            "没有对应原文时使用needs_review。综合推断需解释证据到结论的连接，因果结论不能只靠相关性。"
-            "consensus需来自至少两本资料的相称证据，保留反证及竞争解释。"
+            "没有对应原文时使用needs_review。每项主张最多3条scope_checks，优先记录影响结论的明确不符（mismatch）或片段不足（insufficient）。"
+            "检查研究对象和情境、对照或基准、结果指标和方向、时间范围、因果识别设计及不确定性中与本主张有关的维度。"
+            "没有报告某项信息，只能说明材料无法判定；按文献类型选适用维度，纯阐释材料可返回空数组。"
+            "因果主张须给出causal_design检查，用有引文的设计或方法片段说明为何能或不能支持因果判断；缺少可引设计依据时将主张置为needs_review。"
+            "统计不显著本身不能推出无效或等效；解释这类主张时检查区间、精度和可排除的效应。"
+            "consensus需来自不同研究的相称证据，同一样本或同一结果被多份材料转述时不可当作独立重复。保留反证及竞争解释。"
             'open_questions 是尚待核查的问题数组；logic_review包含 central_claim（中心判断）、'
             'gaps（推理跳步数组）、repetition（重复论证数组）、unsupported_conclusions（超出材料的结论数组）。'
             "hypotheses仅在gap模式且材料存在空白时给出，最多6项，每项带statement、claim_type、source_refs、"
@@ -140,6 +149,31 @@ def _quote_key(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f\s\u200b\ufeff‘’“”\"'，,。；;：:！？!?]", "", value)
 
 
+def _scope_checks(value, original_refs: set[str]) -> list[dict]:
+    """Keep model assessments only when they point to a matched book passage."""
+    checks = []
+    seen = set()
+    for item in value[:12] if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        dimension = str(item.get("dimension") or "")
+        verdict = str(item.get("verdict") or "")
+        ref = str(item.get("source_ref") or "").strip().strip("[]")
+        key = (dimension, verdict, ref)
+        observation = item.get("observation")
+        if (dimension not in _SCOPE_DIMENSIONS or verdict not in _SCOPE_VERDICT_ORDER or ref not in original_refs
+                or key in seen or not isinstance(observation, str) or not observation.strip()):
+            continue
+        revision = item.get("revision")
+        checks.append({"dimension": dimension, "verdict": verdict, "source_ref": ref,
+                       "observation": observation.strip()[:120],
+                       "revision": revision.strip()[:120] if isinstance(revision, str) else ""})
+        seen.add(key)
+    # A response that puts several positive observations first must not hide a material limitation.
+    return sorted(checks, key=lambda check: (_SCOPE_VERDICT_ORDER[check["verdict"]],
+                                             check["dimension"] != "causal_design"))[:3]
+
+
 def verify_quotes(claims: list[dict], raw_claims: list[dict], packet: dict) -> list[dict]:
     by_ref = {entry["source_ref"]: entry for entry in packet.get("entries", [])}
     by_claim = {str(item.get("claim") or "").strip()[:1000]: item
@@ -161,22 +195,37 @@ def verify_quotes(claims: list[dict], raw_claims: list[dict], packet: dict) -> l
                            "source_kind": source.get('kind') if source else None})
             if matched:
                 matched_refs.add(ref)
+        original_refs = {ref for ref in matched_refs if by_ref[ref].get("kind") == "chunk"}
+        checks = _scope_checks(raw.get("scope_checks"), original_refs)
+        verdicts = {check["verdict"] for check in checks}
+        design_checked = any(check["dimension"] == "causal_design" for check in checks)
         claim["evidence_quotes"] = quotes
+        claim["scope_checks"] = checks
         claim["verification"] = {"method": AUDIT_VERSION,
                                  "matched_refs": sorted(matched_refs),
+                                 "matched_original_refs": sorted(original_refs),
                                  "all_refs_matched": bool(claim["source_refs"]) and
                                  set(claim["source_refs"]).issubset(matched_refs)}
-        if claim["status"] != "needs_review" and not matched_refs:
+        if not original_refs:
             claim["status"] = "needs_review"
             claim["confidence"] = "low"
-            claim["reason"] = (claim["reason"] + "；未匹配到所给原文，需人工核对。")[-1000:]
-        elif claim["status"] == "supported" and not claim["verification"]["all_refs_matched"]:
-            claim["status"] = "partial"
-            claim["confidence"] = "low"
+            reason = "仅匹配到用户笔记，缺少书籍原文依据。" if matched_refs else "未匹配到所给原文，需人工核对。"
+            claim["reason"] = f'{claim["reason"][:940]} {reason}'.strip()
+        elif claim["status"] in {"supported", "partial"}:
+            if "insufficient" in verdicts or (claim["claim_type"] == "causal" and not design_checked):
+                claim["status"] = "needs_review"
+                claim["confidence"] = "low"
+                if claim["claim_type"] == "causal" and not design_checked:
+                    claim["reason"] = f'{claim["reason"][:940]} 缺少可核对的因果识别设计依据。'.strip()
+            elif "mismatch" in verdicts or not claim["verification"]["all_refs_matched"]:
+                claim["status"] = "partial"
+                claim["confidence"] = "low"
         if claim["synthesis_relation"] == "consensus":
-            books = {by_ref[ref]["book_id"] for ref in matched_refs}
+            books = {by_ref[ref]["book_id"] for ref in original_refs}
             if len(books) < 2:
                 claim["synthesis_relation"] = "single_source" if books else "unresolved"
+            elif claim["status"] != "supported":
+                claim["synthesis_relation"] = "unresolved"
         claim["human_review_required"] = True
     return claims
 

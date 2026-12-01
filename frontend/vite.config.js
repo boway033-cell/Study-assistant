@@ -30,9 +30,9 @@ function copyPdfAssets() {
         createReadStream(file).pipe(res)
       })
     },
-    closeBundle() {
+    writeBundle(output) {
       for (const [name, source] of Object.entries(pdfAssetRoots)) {
-        cpSync(source, resolve('dist', name), { recursive: true })
+        cpSync(source, resolve(output.dir || 'dist', name), { recursive: true })
       }
     },
   }

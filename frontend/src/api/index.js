@@ -81,13 +81,16 @@ export const subscribeTask = (taskId, onUpdate, options = {}) => new Promise((re
   let pollTimer = null
   let settled = false
   let polling = false
-  const startedAt = Date.now()
+  let lastTask = null
+  let failures = 0
   const maxWaitMs = options.maxWaitMs ?? 12 * 60 * 60 * 1000
+  const deadline = setTimeout(() => fail(new Error('任务运行时间过长，请在任务中心检查状态')), maxWaitMs)
   const terminal = task => ['done', 'failed', 'cancelled'].includes(task?.status)
   const cleanup = () => {
     source?.close()
     source = null
     clearTimeout(pollTimer)
+    clearTimeout(deadline)
     options.signal?.removeEventListener('abort', abort)
   }
   const finish = (task) => {
@@ -103,18 +106,31 @@ export const subscribeTask = (taskId, onUpdate, options = {}) => new Promise((re
     reject(error)
   }
   const publish = (task) => {
+    if (settled) return
+    lastTask = task
+    failures = 0
     onUpdate?.(task)
     if (terminal(task)) finish(task)
   }
   const poll = async () => {
     if (settled || options.signal?.aborted) return
-    if (Date.now() - startedAt > maxWaitMs) return fail(new Error('任务运行时间过长，请在任务中心检查状态'))
     try {
-      publish(await http.get(`/tasks/${encodeURIComponent(taskId)}`))
-    } catch {
-      // 本地服务重启或短暂繁忙时继续重连；任务状态已持久化，不立刻判失败。
+      publish(await http.get(`/tasks/${encodeURIComponent(taskId)}`, {
+        timeout: 5000, retry: false, signal: options.signal,
+      }))
+    } catch (error) {
+      if (settled) return
+      if (error.status === 404) return fail(new Error('找不到该任务，请打开任务中心查看最新记录。'))
+      if (error.status && !error.retryable) return fail(error)
+      failures += 1
+      if (failures === 1) {
+        onUpdate?.({
+          ...(lastTask || { task_id: taskId, status: 'pending', progress: 0 }),
+          message: '与后台断开，正在重连…',
+        })
+      }
     }
-    if (!settled) pollTimer = setTimeout(poll, 1800)
+    if (!settled) pollTimer = setTimeout(poll, Math.min(8000, 1800 * (1 + failures)))
   }
   const startPolling = () => {
     if (settled || polling) return
@@ -138,7 +154,7 @@ export const subscribeTask = (taskId, onUpdate, options = {}) => new Promise((re
 // ===== 书籍 =====
 export const listBooks = (params, config = {}) => http.get('/books', { ...config, params, paramsSerializer: repeatedParams })
 export const reorderBooks = (bookIds, shelfId = null) => http.put('/books/order', { book_ids: bookIds, shelf_id: shelfId })
-export const getKnowledgeBaseHealth = () => http.get('/books/health')
+export const getKnowledgeBaseHealth = (config = {}) => http.get('/books/health', config)
 export const repairKnowledgeBaseHealth = (issueIds) => http.post('/books/health/repair', { issue_ids: issueIds })
 export const getBook = (id, config = {}) => http.get(`/books/${id}`, { ...config })
 export const createDemoBook = () => http.post('/books/demo')
@@ -157,7 +173,7 @@ export const reparseBook = (id) => http.post(`/books/${id}/reparse`)
 export const renameBook = (id, title) => http.patch(`/books/${id}`, { title })
 export const searchBooks = (params) => http.get('/search', { params })
 export const getTask = (id) => http.get(`/tasks/${id}`)
-export const listTasks = (params = {}) => http.get('/tasks', { params })
+export const listTasks = (params = {}, config = {}) => api.get('/tasks', params, config)
 export const cancelTask = (id) => http.post(`/tasks/${id}/cancel`)
 export const retryTask = (id) => http.post(`/tasks/${id}/retry`)
 
@@ -262,6 +278,7 @@ export const removeBookTag = (bookId, tagId) => http.delete(`/books/${bookId}/ta
 
 // ===== 虚拟书架 =====
 export const listShelves = () => http.get('/shelves')
+export const shelfExportUrl = (shelfId) => `/api/shelves/${shelfId}/export`
 export const createShelf = (data) => http.post('/shelves', data)
 export const updateShelf = (id, data) => http.patch(`/shelves/${id}`, data)
 export const deleteShelf = (id) => http.delete(`/shelves/${id}`)

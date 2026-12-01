@@ -80,10 +80,28 @@
 
         <section v-if="hasPlan" class="research-plan">
           <header><div><b>AI 研究路径</b><small>这是可审查的分析计划，不展示或保存模型隐性推理</small></div><el-tag size="small" effect="plain">{{ activePlan.material_type }}</el-tag></header>
+          <p v-if="activePlan.central_question" class="plan-question"><b>中心问题</b> {{ activePlan.central_question }}</p>
           <div class="plan-columns">
             <div v-if="activePlan.subquestions?.length"><h3>子问题</h3><ol><li v-for="item in activePlan.subquestions" :key="item">{{ item }}</li></ol></div>
             <div v-if="activePlan.analysis_axes?.length"><h3>分析维度</h3><ul><li v-for="item in activePlan.analysis_axes" :key="item">{{ item }}</li></ul></div>
-            <div v-if="activePlan.evidence_needs?.length"><h3>证据需求</h3><ul><li v-for="item in activePlan.evidence_needs" :key="item">{{ item }}</li></ul><p v-for="item in activePlan.evidence_need_checks || []" :key="item.need" class="need-check">{{ item.status === 'candidate_found' ? '已找到候选片段' : '未检出候选片段' }}：{{ item.need }}。这不是主张支持性核验。</p></div>
+            <div v-if="activePlan.evidence_needs?.length">
+              <h3>证据需求</h3>
+              <ul v-if="!activePlan.evidence_need_checks?.length"><li v-for="item in activePlan.evidence_needs" :key="item">{{ item }}</li></ul>
+              <ul v-else class="need-checks">
+                <li v-for="item in activePlan.evidence_need_checks" :key="item.need">
+                  <strong>{{ item.need }}</strong>
+                  <small>{{ searchPurpose[item.purpose] }} {{ searchStatus[item.status] || '待核查' }}</small>
+                  <small v-if="item.queries?.length">检索词　{{ item.queries.join(' / ') }}</small>
+                  <div v-if="item.source_refs?.length" class="source-links">
+                    <button v-for="ref in item.source_refs" :key="ref" type="button" @click="openSourceRef(ref)">{{ ref }} ↗</button>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </div>
+          <div v-if="activePlan.argument_sections?.length" class="writing-section-plan">
+            <h3>论证编排</h3>
+            <ol><li v-for="item in activePlan.argument_sections" :key="item.title"><b>{{ item.title }}</b> · {{ item.purpose }}<small v-if="item.transition">{{ item.transition }}</small></li></ol>
           </div>
           <div v-if="activePlan.writing_sections?.length" class="writing-section-plan">
             <h3>成文分工</h3>
@@ -115,7 +133,13 @@
         <section v-if="auditState.logic_review" class="logic-review">
           <h3>论证检查</h3><p v-if="auditState.logic_review.central_claim">{{ auditState.logic_review.central_claim }}</p>
           <div v-for="item in logicReviewGroups" :key="item.key"><b>{{ item.label }}</b><ul><li v-for="text in item.items" :key="text">{{ text }}</li></ul></div>
-          <details v-if="auditState.suggested_claims?.length"><summary>AI 核查建议（已保留人工复核结果）</summary><p v-for="item in auditState.suggested_claims" :key="item.claim">{{ statusLabel(item.status) }}：{{ item.claim }}<small>{{ item.reason }}</small></p></details>
+          <details v-if="auditState.suggested_claims?.length">
+            <summary>AI 核查建议（已保留人工复核结果）</summary>
+            <div v-for="item in auditState.suggested_claims" :key="item.claim">
+              <p>{{ statusLabel(item.status) }} · {{ item.claim }}<small>{{ item.reason }}</small></p>
+              <ClaimScopeChecks :checks="item.scope_checks" @open-source="openSourceRef" />
+            </div>
+          </details>
         </section>
         <section class="source-summary"><h3>本次来源</h3><button v-for="book in scopedBooks" :key="book.id" @click="router.push(`/reader/${book.id}`)">《{{ book.title }}》 ↗</button></section>
         <section v-if="activeReport?.evidence_summary" class="evidence-summary"><h3>跨文献关系（台账标签计数）</h3><div><span>共识 <b>{{ relationCount('consensus') }}</b></span><span>互补 <b>{{ relationCount('complementary') }}</b></span><span>冲突 <b>{{ relationCount('conflict') }}</b></span><span>待定 <b>{{ relationCount('unresolved') }}</b></span></div></section>
@@ -127,6 +151,7 @@
             <div class="source-links"><button v-for="ref in claim.source_refs || []" :key="ref" @click="openSourceRef(ref)">{{ ref }} ↗</button><small v-if="!(claim.source_refs || []).length">无有效来源锚点</small></div>
             <em>{{ claim.reason }}</em><em v-if="claim.counterpoint" class="counterpoint">限制：{{ claim.counterpoint }}</em>
             <blockquote v-for="(quote, quoteIndex) in claim.evidence_quotes || []" :key="quoteIndex" class="evidence-quote"><small>{{ quote.matched ? quote.source_kind === 'note' ? '已匹配用户笔记（非书籍原文）' : '已匹配原文' : '未匹配所给材料，待核对' }}</small>{{ quote.quote }}</blockquote>
+            <ClaimScopeChecks :checks="claim.scope_checks" @open-source="openSourceRef" />
             <em v-if="claim.bias_flags?.length" class="counterpoint">偏倚风险：{{ claim.bias_flags.join('；') }}</em>
             <em v-if="claim.alternative_explanations?.length" class="counterpoint">竞争解释：{{ claim.alternative_explanations.join('；') }}</em>
           </article>
@@ -151,6 +176,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ClaimScopeChecks from '../components/ClaimScopeChecks.vue'
 import KnowledgeScopeSelector from '../components/KnowledgeScopeSelector.vue'
 import { knowledgeBooks, knowledgeBookIds, loadKnowledgeBooks } from '../stores/knowledgeScope'
 import { cancelTask, getBook, subscribeTask, studyOverview, estimateStudyOverview, studyReports, getStudyReport, estimateStudyReportAudit, auditStudyReport, listKnowledgeRecords, listWritingProfiles, depositStudyReport, updateStudyReportClaims, promoteStudyReport } from '../api'
@@ -220,7 +246,9 @@ const currentStageIndex = computed(() => {
   return index < 0 ? 0 : index
 })
 const stageKey = ref('overview')
-const hasPlan = computed(() => ['subquestions', 'analysis_axes', 'evidence_needs', 'writing_sections'].some(key => activePlan.value[key]?.length))
+const hasPlan = computed(() => ['central_question', 'subquestions', 'analysis_axes', 'evidence_needs', 'argument_sections', 'writing_sections'].some(key => activePlan.value[key]?.length))
+const searchPurpose = { support: '支持证据', challenge: '反证', method: '方法核对', boundary: '适用边界', background: '背景' }
+const searchStatus = { candidate_found: '已纳入候选片段', no_candidate: '未检出候选片段', not_in_context: '检出候选但未纳入材料包' }
 const scopedBooks = computed(() => knowledgeBooks.value.filter(book => knowledgeBookIds.value.includes(book.id)))
 const sameScope = (ids = []) => { const a = [...ids].sort((x,y) => x-y), b = [...knowledgeBookIds.value].sort((x,y) => x-y); return a.length === b.length && a.every((id,i) => id === b[i]) }
 const scopedReports = computed(() => reports.value.filter(report => sameScope(report.book_ids)))
@@ -405,6 +433,9 @@ onBeforeUnmount(() => { taskAbortController?.abort(); auditAbortController?.abor
 </script>
 
 <style scoped>
+.plan-question { margin: 0 14px 8px; font-size: 13px; overflow-wrap: anywhere; }
+.need-checks { display: grid; gap: 8px; }
+.need-checks small, .writing-section-plan small { display: block; color: var(--study-text-secondary); overflow-wrap: anywhere; }
 .report-workspace{max-width:1560px}.scope-required{display:flex;flex-direction:column;gap:6px;padding:40px;border:1px dashed #d8c7b0;border-radius:12px;background:#f7f2e9;text-align:center}.workspace-grid{display:grid;grid-template-columns:280px minmax(520px,1fr) 320px;gap:10px;align-items:start}.panel{overflow:hidden;border:1px solid #e5e7eb;border-radius:11px;background:#fffdf9;box-shadow:0 1px 2px rgba(15,23,42,.06)}.panel>header{display:flex;align-items:center;justify-content:space-between;padding:13px 14px;border-bottom:1px solid #ece4d8}.panel>header>div,.source-pane header,.audit-pane header{display:flex;flex-direction:column}.panel header small{color:var(--el-text-color-secondary);font-size:11px}.source-pane>.el-input{margin:10px;width:calc(100% - 20px)}.source-pane section,.audit-pane>section{padding:0 12px 12px;border-top:1px solid #eee7dc}.panel h3{margin:12px 0 8px;color:#786b5b;font-size:12px}.source-book>b{display:block;margin:9px 0 4px;font-size:13px}.source-pane :deep(.el-checkbox-group){display:grid;gap:2px}.source-pane :deep(.el-checkbox){height:auto;margin:0;padding:4px 0;white-space:normal}.source-pane :deep(.el-checkbox__label){display:flex;min-width:0;flex-direction:column;font-size:12px}.source-pane :deep(.el-checkbox__label small){color:#988b7b}.report-pane{min-height:700px}.research-brief{display:grid;gap:10px;padding:14px;background:#f8f3ea}.method-row{display:grid;grid-template-columns:minmax(220px,1fr) auto;gap:12px}.research-brief label{display:grid;gap:5px;color:#675d50;font-size:12px;font-weight:700}.method-hint{margin:0;padding:8px 10px;border-left:2px solid var(--study-ink-soft);background:rgba(255,255,255,.55);color:#75695c;font-size:11px;line-height:1.6}.progress span{font-size:11px;color:#7b7165}.research-plan{margin:14px;border:1px solid #e7ddcf;border-radius:9px;background:#fffcf7}.research-plan>header{display:flex;align-items:center;justify-content:space-between;padding:11px 12px;border-bottom:1px solid #eee5d9}.research-plan>header div{display:flex;flex-direction:column}.research-plan>header small{color:#8b7f71;font-size:10px}.plan-columns{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:10px;padding:0 12px 10px}.plan-columns ol,.plan-columns ul,.open-questions ul{margin:0;padding-left:18px;color:#5e554b;font-size:11px;line-height:1.65}.report-content{max-height:calc(100vh - 430px);min-height:300px;overflow-y:auto;padding:18px 24px;line-height:1.9}.report-violations{margin:14px 14px 0}.output-actions{display:flex;justify-content:flex-end;gap:7px;padding:12px;border-top:1px solid #ece4d8}.source-summary{display:grid;gap:5px}.source-summary button,.history button{padding:7px;border:0;border-radius:7px;background:#f7f1e7;color:#82582e;cursor:pointer;text-align:left;transition:transform .15s ease,background-color .15s ease}.source-summary button:hover,.history button:hover,.source-links button:hover{transform:translateY(-1px);background:#f0e5d5}.claim-card{margin-bottom:8px;padding:9px;border:1px solid #ece3d7;border-radius:8px;box-shadow:0 1px 2px rgba(15,23,42,.04)}.claim-meta{display:flex;align-items:center;gap:7px}.claim-meta span,.claim-meta small{font-size:10px}.claim-meta span:first-child{font-weight:700}.claim-meta span.supported{color:#327052}.claim-meta span.partial{color:#8b6a20}.claim-meta span.needs_review{color:#b5661f}.claim-meta span.unsupported{color:#ad4242}.claim-meta small{margin-left:auto;color:#948779}.claim-card p{margin:7px 0;font-size:12px;line-height:1.55}.claim-card em{display:block;color:#817569;font-size:11px;font-style:normal;line-height:1.5}.claim-card .counterpoint{margin-top:4px;color:#8b5f46}.source-links{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}.source-links button{padding:2px 5px;border:0;border-radius:4px;background:#f5eee3;color:#8a5d31;cursor:pointer;font-size:9px;transition:transform .15s ease,background-color .15s ease}.source-links small{color:#a39688;font-size:10px}.history{display:grid;gap:5px}.history button{display:flex;flex-direction:column}.history button.active{outline:1px solid var(--study-ink-soft)}.history small{overflow:hidden;color:#82776a;text-overflow:ellipsis;white-space:nowrap}.open-questions li+li{margin-top:4px}@media(max-width:1240px){.workspace-grid{grid-template-columns:250px minmax(480px,1fr)}.audit-pane{grid-column:1/-1}}@media(max-width:780px){.workspace-grid{grid-template-columns:1fr}.audit-pane{grid-column:auto}.method-row,.plan-columns{grid-template-columns:1fr}.output-actions{flex-wrap:wrap;justify-content:flex-start}}
 .evidence-summary>div{display:grid;grid-template-columns:1fr 1fr;gap:5px}.evidence-summary span{display:flex;justify-content:space-between;padding:6px 7px;border-radius:6px;background:#f7f1e7;color:#786b5b;font-size:11px}.claim-review-actions{display:flex!important;align-items:center;flex-direction:row!important}.claim-card.editing{display:grid;gap:7px}.claim-edit-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px}.open-questions li{display:flex;flex-direction:column}.open-questions li small{margin-top:3px;color:#8b7460}
 .report-head-actions{display:flex;gap:7px}.immersive-report{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:48px;width:min(100%,1280px);margin:0 auto;padding:10px 8px 72px}.immersive-report>main{min-width:0}.immersive-kicker{margin-bottom:20px;color:var(--study-ink-soft);font-size:10px;letter-spacing:1.5px}.immersive-report>main>.markdown-body{width:min(100%,76ch);font-family:var(--study-font-reading);font-size:17px;line-height:1.95}.immersive-report>aside{position:sticky;top:0;align-self:start;padding-left:22px;border-left:1px solid var(--study-card-border)}.immersive-report>aside h2{margin-bottom:12px;font-size:16px}.immersive-counts{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:14px}.immersive-counts span{display:flex;justify-content:space-between;padding:7px;background:var(--study-surface-muted);font-size:11px}.immersive-report>aside article{display:flex;flex-direction:column;padding:10px 0;border-top:1px solid var(--study-card-border)}.immersive-report>aside article b{font-family:var(--study-font-reading);font-size:12px;line-height:1.55}.immersive-report>aside article small{margin-top:5px;color:var(--study-text-secondary)}.note-reader-actions{display:flex;justify-content:flex-end;gap:8px}@media(max-width:840px){.immersive-report{grid-template-columns:1fr}.immersive-report>aside{position:static;padding-left:0;border-top:1px solid var(--study-card-border);border-left:0}.immersive-report>main>.markdown-body{font-size:16px}}

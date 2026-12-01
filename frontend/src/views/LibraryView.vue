@@ -44,7 +44,13 @@
                 </div>
                 <el-tag v-if="activeFilterCount" size="small" effect="plain">{{ activeFilterCount }} 项筛选</el-tag>
               </div>
-              <div class="header-actions"><el-button v-if="typeof selectedShelf === 'number'" type="primary" plain @click="router.push({ path: '/chat', query: { shelfId: selectedShelf } })">书架助手</el-button><KeycapCard compact variant="warm" :loading="classifying" @click="classifyAll">智能归类</KeycapCard></div>
+              <div class="header-actions">
+                <template v-if="typeof selectedShelf === 'number'">
+                  <el-button type="primary" plain @click="router.push({ path: '/chat', query: { shelfId: selectedShelf } })">书架助手</el-button>
+                  <el-button tag="a" :href="shelfExportUrl(selectedShelf)" download title="导出当前书架的全部直属文献、笔记和引用位置">导出资料包</el-button>
+                </template>
+                <KeycapCard compact variant="warm" :loading="classifying" @click="classifyAll">智能归类</KeycapCard>
+              </div>
             </div>
           </template>
 
@@ -274,7 +280,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MoreFilled } from '@element-plus/icons-vue'
 import { listBooks, uploadBook, uploadBookBatch, deleteBook, getBook, searchBooks, classifyAllBooks, setBookCategory, deepAnalyze, updateArchiveProfile,
-  listShelves, createShelf, updateShelf, deleteShelf as deleteShelfApi, putShelfBooks, reorderBooks, createDemoBook } from '../api'
+  listShelves, shelfExportUrl, createShelf, updateShelf, deleteShelf as deleteShelfApi, putShelfBooks, reorderBooks, createDemoBook } from '../api'
 import { sanitizeHtml } from '../utils/markdown'
 import { notifyTaskSubmitted } from '../stores/taskCenter'
 import StudyCommandBar from '../components/StudyCommandBar.vue'
@@ -284,6 +290,7 @@ import StudyInspector from '../components/StudyInspector.vue'
 import GlowBorderCard from '../components/GlowBorderCard.vue'
 import KeycapCard from '../components/KeycapCard.vue'
 import { uiPreferences } from '../stores/uiPreferences'
+import { createSequencer } from '../utils/requestSequencer'
 
 const router = useRouter()
 const route = useRoute()
@@ -653,16 +660,19 @@ const saveArchive = async () => {
   } catch (e) { ElMessage.error(e.message) }
 }
 
+const detailsRequests = createSequencer()
 const selectBook = async (row, forceDrawer = false) => {
+  const token = detailsRequests.next()
   try {
     if (currentBook.value?.id !== row.id) {
       const detail = await getBook(row.id)
+      if (!detailsRequests.isCurrent(token)) return
       currentBook.value = detail
       chapterTree.value = detail.chapters || []
     }
     if (forceDrawer || compactLibrary.value) detailVisible.value = true
   } catch (e) {
-    ElMessage.error(`无法打开资料详情：${e.message}。你可以重试或直接进入阅读器。`)
+    if (detailsRequests.isCurrent(token)) ElMessage.error(`无法打开资料详情：${e.message}。你可以重试或直接进入阅读器。`)
   }
 }
 const openBook = (row) => selectBook(row, true)
@@ -724,18 +734,19 @@ const syncLibraryViewport = () => {
   if (!libraryWorkspaceEl.value) return
   compactLibrary.value = getComputedStyle(libraryWorkspaceEl.value).getPropertyValue('--library-inspector-visible').trim() !== '1'
 }
-onMounted(async () => {
+onMounted(() => {
   libraryResizeObserver = new ResizeObserver(syncLibraryViewport)
   libraryResizeObserver.observe(libraryWorkspaceEl.value)
   syncLibraryViewport()
-  await Promise.all([loadBooks(), loadShelves()])
-  const requestedBookId = Number(route.query.bookId)
-  if (Number.isInteger(requestedBookId) && requestedBookId > 0) {
-    const row = books.value.find(book => book.id === requestedBookId) || { id: requestedBookId }
-    await openBook(row)
-  }
+  loadBooks()
+  loadShelves()
 })
+watch(() => route.query.bookId, value => {
+  const id = Number(value)
+  if (route.name === 'library' && Number.isInteger(id) && id > 0) openBook({ id })
+}, { immediate: true })
 onBeforeUnmount(() => {
+  detailsRequests.invalidate()
   libraryResizeObserver?.disconnect()
   clearTimeout(librarySearchTimer)
 })

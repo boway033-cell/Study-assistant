@@ -7,6 +7,7 @@ and replaces the README screenshots only after every capture succeeds.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -123,6 +124,7 @@ def seed_demo(data_dir: Path) -> list[int]:
         Chapter,
         Chunk,
         EvidenceCard,
+        ImportTask,
         KnowledgeNote,
         PaperProfile,
         Shelf,
@@ -309,6 +311,21 @@ def seed_demo(data_dir: Path) -> list[int]:
                 "human_review_required": True,
             },
         ]
+        audit_ref = f"B{selected[0]}:CH{chapters[0].id}:P1-2:C{source_chunk.id}"
+        claims[2]["source_refs"].insert(0, audit_ref)
+        claims[2]["scope_checks"] = [{
+            "dimension": "causal_design", "verdict": "insufficient", "source_ref": audit_ref,
+            "observation": "演示材料提供观测与案例解释，尚缺同一口径下的因果比较。",
+            "revision": "先比较尺度、对照和时点，再核对能否排除竞争机制。",
+        }]
+        db.add_all([
+            ImportTask(id="import-demo-reader", name="import", book_id=selected[0], status="done", progress=1,
+                       stage="done", message="虚构演示文献已解析"),
+            ImportTask(id="study-overview-demo", name="study-overview", book_id=selected[1], status="done", progress=1,
+                       stage="done", message="虚构研究报告已保存"),
+            ImportTask(id="reimport-demo-scan", name="reimport", book_id=book_ids[-1], status="failed",
+                       error="演示：局部扫描页需要重新识别"),
+        ])
         selection = {
             "chapter_ids": [],
             "note_ids": [],
@@ -319,9 +336,21 @@ def seed_demo(data_dir: Path) -> list[int]:
             "target_length": 3200,
             "research_plan": {
                 "material_type": "跨学科比较材料",
+                "central_question": "观察尺度改变时，哪些机制解释仍然成立？",
                 "subquestions": ["哪些结论构成共识？", "冲突来自证据还是概念？"],
                 "analysis_axes": ["研究尺度", "证据类型", "适用边界"],
-                "evidence_needs": ["独立来源", "反例", "长期观察"],
+                "evidence_needs": ["核对不同尺度的反例", "取得同口径长期观察"],
+                "evidence_need_checks": [
+                    {"need": "核对不同尺度的反例", "purpose": "challenge", "queries": ["尺度 效应差异", "观察窗口"],
+                     "status": "candidate_found", "source_refs": [audit_ref]},
+                    {"need": "取得同口径长期观察", "purpose": "method", "queries": ["长时间序列 同口径"],
+                     "status": "no_candidate", "source_refs": []},
+                ],
+                "argument_sections": [
+                    {"title": "先对齐比较条件", "purpose": "建立对象、尺度与证据类型的对照"},
+                    {"title": "解释分歧的来源", "purpose": "检查相反结果和竞争解释", "transition": "从条件差异推进到机制比较"},
+                    {"title": "保留结论边界", "purpose": "列出仍需要补查的研究材料"},
+                ],
                 "mode": "critical",
             },
             "open_questions": ["扩大观察窗口后，当前共识是否仍然成立？"],
@@ -433,16 +462,23 @@ def capture(base_url: str, book_ids: list[int], destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     captures: list[tuple[str, str]] = [
         ("library.jpg", "/library"),
+        ("shelf-export.jpg", "/library"),
+        ("task-center.jpg", "/library"),
         ("reader.jpg", f"/reader/{book_ids[0]}"),
         ("assistant-chat.jpg", "/knowledge-hub?view=chat&shelfId=1"),
         ("knowledge-notes.jpg", "/knowledge-hub?view=notes"),
         ("research-workspace.jpg", "/knowledge-hub?view=study"),
+        ("research-method.jpg", "/knowledge-hub?view=study"),
+        ("evidence-audit.jpg", "/knowledge-hub?view=study"),
         ("workbench.jpg", f"/literature-workbench?bookId={book_ids[0]}"),
         ("writing-lab.jpg", "/writing"),
         ("writing-review.jpg", "/writing"),
         ("writing-clean.jpg", "/writing"),
         ("writing-output.jpg", "/writing"),
         ("model-settings.jpg", "/settings"),
+        ("knowledge-health.jpg", "/knowledge-health"),
+        ("library-insights.jpg", "/stats"),
+        ("official-writing.jpg", "/writing?mode=official"),
     ]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
@@ -465,21 +501,35 @@ def capture(base_url: str, book_ids: list[int], destination: Path) -> None:
         ))
         for filename, route in captures:
             browser_errors.clear()
+            region = None
             page.goto(base_url + route, wait_until="networkidle", timeout=30_000)
             page.wait_for_timeout(900)
             if filename == "library.jpg":
                 page.locator(".paper-row").first.wait_for(timeout=10_000)
+            elif filename == "shelf-export.jpg":
+                page.locator(".shelf-node").get_by_text("研究方法", exact=True).click()
+                page.get_by_role("link", name="导出资料包", exact=True).wait_for(timeout=10_000)
+            elif filename == "task-center.jpg":
+                page.get_by_role("button", name="任务", exact=True).click()
+                page.get_by_role("dialog").get_by_text("全局任务中心", exact=True).wait_for(timeout=10_000)
+                page.get_by_text("重新解析", exact=True).last.wait_for(timeout=10_000)
             elif filename == "reader.jpg":
                 page.wait_for_timeout(2_500)
             elif filename == "assistant-chat.jpg":
                 page.locator(".history-item").first.click()
                 page.locator(".source-tag").first.wait_for(timeout=10_000)
                 page.wait_for_timeout(1_000)
-            elif filename == "research-workspace.jpg":
+            elif filename in {"research-workspace.jpg", "research-method.jpg", "evidence-audit.jpg"}:
                 history = page.locator(".history button")
                 if history.count():
                     history.first.click()
                     page.wait_for_timeout(700)
+                if filename == "research-method.jpg":
+                    region = page.locator(".research-plan").filter(has_text="论证编排")
+                elif filename == "evidence-audit.jpg":
+                    region = page.locator(".claim-card").filter(has_text="适用范围核查")
+                if region is not None:
+                    region.wait_for(timeout=10_000)
             elif filename == "workbench.jpg":
                 page.locator(".scope-panel .el-select").nth(1).click()
                 page.locator(".el-select-dropdown:visible .el-select-dropdown__item").first.click()
@@ -527,8 +577,12 @@ def capture(base_url: str, book_ids: list[int], destination: Path) -> None:
                 raise RuntimeError(f"截图页面存在横向溢出：{route}")
             if browser_errors:
                 raise RuntimeError(f"截图页面存在浏览器错误：{route}: {browser_errors}")
-            page.screenshot(path=str(destination / filename), type="jpeg", quality=90, full_page=False)
+            if region is None:
+                page.screenshot(path=str(destination / filename), type="jpeg", quality=90, animations="disabled")
+            else:
+                region.screenshot(path=str(destination / filename), type="jpeg", quality=94, animations="disabled")
         page.close()
+        capture_cover(browser, destination)
 
         smoke_failures: list[dict[str, object]] = []
         for viewport in (
@@ -569,6 +623,30 @@ def capture(base_url: str, book_ids: list[int], destination: Path) -> None:
                 "关键路由 UI 冒烟失败：" + json.dumps(smoke_failures, ensure_ascii=False)
             )
         browser.close()
+
+
+def capture_cover(browser, destination: Path) -> None:
+    screenshot = base64.b64encode((destination / "shelf-export.jpg").read_bytes()).decode("ascii")
+    icon = base64.b64encode((ROOT / "desktop/icons/study-assistant.png").read_bytes()).decode("ascii")
+    page = browser.new_page(viewport={"width": 1600, "height": 800})
+    page.set_content(f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+* {{ box-sizing:border-box }}
+body {{ margin:0; min-height:800px; background:radial-gradient(ellipse at 83% 72%, #c5e0d6, transparent 66%), #eaf1eb;
+        color:#183b34; font:24px "Microsoft YaHei UI", sans-serif; }}
+main {{ display:grid; grid-template-columns:484px 1fr; align-items:center; min-height:800px; gap:40px; padding:70px 64px; }}
+.brand {{ display:flex; align-items:center; gap:14px; font-weight:700; letter-spacing:.02em; }}
+.brand img {{ width:62px; height:62px; border-radius:15px; }}
+h1 {{ margin:34px 0 22px; font-size:73px; line-height:1.13; letter-spacing:-.04em; font-family:"STZhongsong","Microsoft YaHei",serif; }}
+p {{ max-width:410px; line-height:1.75; color:#36564d; }}
+figure {{ margin:0; min-width:0; border:1px solid #abc6b9; border-radius:20px; overflow:hidden; box-shadow:0 24px 54px #22423a25; background:#fff; }}
+.bar {{ height:40px; padding:13px 16px; background:#f6f8f4; display:flex; gap:7px; }}
+.bar i {{ width:10px; height:10px; border-radius:50%; background:#9ebcaf; }}
+figure > img {{ width:100%; display:block; }}
+</style><main><section><div class="brand"><img src="data:image/png;base64,{icon}" alt="">Study Assistant · 学习助手</div>
+<h1>从原文到<br>研究成果</h1><p>在自己的资料库里阅读、追问、核对证据，再写成报告、Word 文稿和 PPTX。</p></section>
+<figure><div class="bar"><i></i><i></i><i></i></div><img src="data:image/jpeg;base64,{screenshot}" alt="学习助手书架资料库"></figure></main></html>''')
+    page.screenshot(path=str(destination / "product-overview.jpg"), type="jpeg", quality=92)
+    page.close()
 
 
 def main() -> int:
