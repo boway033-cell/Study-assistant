@@ -21,7 +21,7 @@ $Runtime = Join-Path $Program 'runtime'
 $Application = Join-Path $Program 'app'
 $PythonVersion = '3.14.7'
 $WebViewVersion = '1.0.4258.31'
-$BuildRevision = 6
+$BuildRevision = 0
 $Temporary = Join-Path $Generated 'tmp'
 New-Item -ItemType Directory -Path $Temporary -Force | Out-Null
 $env:TEMP = $env:TMP = $Temporary
@@ -164,7 +164,8 @@ if (-not $StageOnly) {
     $Version = (Get-Content -Raw -LiteralPath (Join-Path $Root 'frontend\package.json') | ConvertFrom-Json).version
     $ReleaseDir = Join-Path $Root 'release-builds'
     New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
-    $BaseName = "study-assistant-v$Version-windows-x64-r$BuildRevision"
+    $BaseName = "study-assistant-v$Version-windows-x64"
+    if ($BuildRevision -gt 0) { $BaseName += "-r$BuildRevision" }
     $SetupName = if ($OfflineSetup) { "$BaseName-offline-setup.exe" } else { "$BaseName-setup.exe" }
     $StagedSetup = Join-Path $Generated $SetupName
     Invoke-Checked $MakeNsis @('/INPUTCHARSET', 'UTF8', '/V2', "/DVERSION=$Version", "/DBUILD_REVISION=$BuildRevision", "/DSETUP=$StagedSetup",

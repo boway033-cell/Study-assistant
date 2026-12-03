@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-03
+
+- 将应用前端、API 和 Windows 桌面端的版本统一为 3.0.0，Windows 程序文件版本为 3.0.0.0。
+- Windows 桌面安装包和 Microsoft Edge 浏览器包各有下载入口与 SHA-256 校验文件。Edge 包内附 `install-edge.bat` 和 `start-edge.bat`。
+
 ## [2.6.3-r6] - 2026-12-01
 
 - 发布 Windows 10/11 x64 桌面安装版，程序文件版本为 2.6.3.6。支持创建独立资料库、连接既有 Web 版和从备份导入。

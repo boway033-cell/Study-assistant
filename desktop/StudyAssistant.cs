@@ -16,7 +16,9 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("学习助手")]
 [assembly: AssemblyProduct("学习助手")]
-[assembly: AssemblyFileVersion("2.6.3.6")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyInformationalVersion("3.0.0")]
 
 internal static class StudyAssistant
 {

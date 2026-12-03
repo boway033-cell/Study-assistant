@@ -5,7 +5,7 @@ Unicode true
 
 !define APP "学习助手"
 !ifndef BUILD_REVISION
-  !define BUILD_REVISION 6
+  !define BUILD_REVISION 0
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyAssistantDesktop"
 !define PROTOCOL_KEY "Software\Classes\study-assistant"
@@ -22,6 +22,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID zlib
 VIProductVersion "${VERSION}.${BUILD_REVISION}"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP}"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP} Windows 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}.${BUILD_REVISION}"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Study Assistant contributors"

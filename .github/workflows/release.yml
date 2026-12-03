@@ -32,9 +32,15 @@ jobs:
           git ls-files -z | rsync -a --from0 --files-from=- ./ _pkg/study-assistant/
           cp -a frontend/dist _pkg/study-assistant/frontend/dist
           archive="study-assistant-${RELEASE_TAG}.zip"
+          edge_archive="study-assistant-${RELEASE_TAG}-edge.zip"
+          test -f _pkg/study-assistant/install-edge.bat
+          test -f _pkg/study-assistant/start-edge.bat
           (cd _pkg && zip -r -q "../$archive" study-assistant)
           unzip -tq "$archive"
-          sha256sum "$archive" > "$archive.sha256"
+          cp "$archive" "$edge_archive"
+          for package in "$archive" "$edge_archive"; do
+            sha256sum "$package" > "$package.sha256"
+          done
           awk -v version="${RELEASE_TAG#v}" '
             index($0, "## [" version "]") == 1 { recording = 1; next }
             recording && /^## / { exit }
@@ -49,3 +55,5 @@ jobs:
           files: |
             study-assistant-${{ github.ref_name }}.zip
             study-assistant-${{ github.ref_name }}.zip.sha256
+            study-assistant-${{ github.ref_name }}-edge.zip
+            study-assistant-${{ github.ref_name }}-edge.zip.sha256
