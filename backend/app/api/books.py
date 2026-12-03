@@ -7,6 +7,7 @@ import re
 import threading
 from datetime import timezone
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -1052,6 +1053,7 @@ def search(
     chapter_id: int | None = Query(default=None, ge=1),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    shelf_id: Annotated[int | None, Query(ge=1)] = None,
     db: Session = Depends(get_db),
 ):
     """跨资料全文+语义混合检索（RRF 融合）。
@@ -1084,6 +1086,13 @@ def search(
         tag_ids_set = {r[0] for r in tagged}
         filter_ids = tag_ids_set if filter_ids is None else (filter_ids & tag_ids_set)
 
+    if shelf_id is not None:
+        from backend.app.models import Shelf
+        if db.get(Shelf, shelf_id) is None:
+            raise HTTPException(404, "书架不存在，请重新选择检索范围")
+        shelf_ids = set(db.scalars(select(shelf_books.c.book_id).where(shelf_books.c.shelf_id == shelf_id)))
+        filter_ids = shelf_ids if filter_ids is None else filter_ids & shelf_ids
+
     # 合并 book_id / book_ids / filter_ids
     final_ids: list[int] | None = None
     if ids_list is not None:
@@ -1102,6 +1111,9 @@ def search(
         if final_ids is not None and chapter.book_id not in final_ids:
             return SearchResp(total=0, items=[])
         final_ids = [chapter.book_id]
+
+    if final_ids == []:
+        return SearchResp(total=0, items=[])
 
     # 走混合检索（RRF 融合：向量 + FTS + LIKE）
     from backend.app.services.rag import retriever

@@ -17,6 +17,15 @@ _SCOPE_DIMENSIONS = {"population", "comparison", "outcome", "time", "causal_desi
 _SCOPE_VERDICT_ORDER = {"insufficient": 0, "mismatch": 1, "aligned": 2}
 
 
+def claim_review_lines(claims: list[dict], reviewed_at: str | None) -> list[str]:
+    labels = {"supported": "支持", "partial": "部分支持", "unsupported": "不支持"}
+    return [
+        f"【{'人工已复核' if reviewed_at and not claim.get('human_review_required', True) else '待人工核对'}"
+        f" · {labels.get(claim.get('status'), '待核验')}】{claim['claim']}"
+        for claim in claims if isinstance(claim, dict) and claim.get("claim")
+    ]
+
+
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

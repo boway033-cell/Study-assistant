@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -16,7 +17,8 @@ from backend.app.core.database import get_db
 from backend.app.models import (Book, Chunk, EvidenceCard, KnowledgeNote, PresentationDeck,
                                 StudyReport)
 from backend.app.services.presentation_deck import (audit_claim_sources, collect_multi_selection,
-    generate_deck_task, generate_outline_task, render_deck_task, source_fingerprint, validate_outline)
+    generate_deck_task, generate_outline_task, outline_required_sources, render_deck_task,
+    source_fingerprint, validate_outline)
 from backend.app.worker.tasks import submit
 
 router = APIRouter(prefix="/api/presentations", tags=["presentations"])
@@ -41,11 +43,15 @@ class DeckGenerateReq(BaseModel):
     max_source_chars: int = Field(default=52000, ge=8000, le=100000)
     use_scope: str = Field(default="personal", pattern=r"^(personal|internal|public|commercial)$")
     rights_acknowledged: bool = False
+    analyze_originals: bool = False
+    theme: Literal["editorial", "conference", "minimal"] = "editorial"
 
 
 class OutlineSlide(BaseModel):
     title: str = Field(min_length=1, max_length=70)
     kind: str = Field(default="content", max_length=20)
+    layout: Literal["auto", "statement", "evidence", "comparison", "cards"] = "auto"
+    speaker_notes: str = Field(default="", max_length=1000)
     claim: str = Field(default="", max_length=220)
     bullets: list[str] = Field(default_factory=list, max_length=4)
     source_ids: list[str] = Field(default_factory=list, max_length=20)
@@ -60,6 +66,7 @@ class RenderReq(BaseModel):
     include_figures: bool = True
     rights_acknowledged: bool = False
     confirm_unsupported_claims: bool = False
+    theme: Literal["editorial", "conference", "minimal"] | None = None
 
 
 def _resp(row: PresentationDeck, *, detail: bool = True) -> dict:
@@ -77,6 +84,7 @@ def _resp(row: PresentationDeck, *, detail: bool = True) -> dict:
             "slide_count": len(outline),
             "outline_editable": row.status in {"outline_ready", "done"},
             "preview_count": visual.get("slide_count", 0) if visual.get("ok") else 0,
+            "preview_status": "ready" if visual.get("ok") else "unavailable" if visual.get("skipped") else "failed" if visual else None,
             "download_ready": bool(row.file_path and row.status == "done"), "error_msg": row.error_msg,
             "created_at": row.created_at, "updated_at": row.updated_at}
     if detail:
@@ -136,6 +144,23 @@ def _source_freshness(db: Session, selection: dict) -> dict:
             "changed": changed, "missing": missing}
 
 
+class DeckSearchReq(BaseModel):
+    query: str = Field(min_length=2, max_length=300)
+    search_online: bool = False
+
+
+@router.post("/search")
+async def search_deck_sources(req: DeckSearchReq, db: Session = Depends(get_db)):
+    from backend.app.services.llm import load_llm_config
+    from backend.app.services.presentation_deck import search_presentation_sources
+
+    query = req.query.strip()
+    if len(query) < 2:
+        raise HTTPException(422, "请输入至少两个字的文献检索主题")
+    config = load_llm_config(db, "presentation")
+    return await search_presentation_sources(query, config, req.search_online)
+
+
 @router.post("/generate", status_code=202)
 def generate(req: DeckGenerateReq, db: Session = Depends(get_db)):
     book = db.get(Book, req.book_id)
@@ -145,7 +170,8 @@ def generate(req: DeckGenerateReq, db: Session = Depends(get_db)):
         selection = collect_multi_selection(db, req.book_id, req.source_book_ids, req.chapter_ids,
                                             req.chunk_ids, req.selected_text, req.resource_ids,
                                             req.max_source_chars, req.source_report_id,
-                                            req.knowledge_note_ids, req.evidence_card_ids, req.report_ids)
+                                            req.knowledge_note_ids, req.evidence_card_ids, req.report_ids,
+                                            analyze_originals=req.analyze_originals)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     options = req.model_dump(exclude={"book_id", "source_book_ids", "source_report_id", "report_ids", "knowledge_note_ids", "evidence_card_ids", "chapter_ids", "chunk_ids", "resource_ids", "selected_text"})
@@ -167,7 +193,8 @@ def create_outline(req: DeckGenerateReq, db: Session = Depends(get_db)):
         selection = collect_multi_selection(db, req.book_id, req.source_book_ids, req.chapter_ids,
                                             req.chunk_ids, req.selected_text, req.resource_ids,
                                             req.max_source_chars, req.source_report_id,
-                                            req.knowledge_note_ids, req.evidence_card_ids, req.report_ids)
+                                            req.knowledge_note_ids, req.evidence_card_ids, req.report_ids,
+                                            analyze_originals=req.analyze_originals)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     options = req.model_dump(exclude={"book_id", "source_book_ids", "source_report_id", "report_ids", "knowledge_note_ids", "evidence_card_ids", "chapter_ids", "chunk_ids", "resource_ids", "selected_text"})
@@ -188,7 +215,7 @@ def update_outline(deck_id: int, req: OutlineUpdateReq, db: Session = Depends(ge
     try:
         selection = json.loads(deck.selection_json or "{}")
         outline = validate_outline([slide.model_dump() for slide in req.slides], selection.get("sources", []),
-                                   selection.get("knowledge_source_ids", []))
+                                   outline_required_sources(selection))
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     claim_audit = audit_claim_sources(outline, selection.get("sources", []))
@@ -207,7 +234,7 @@ def render(deck_id: int, req: RenderReq, db: Session = Depends(get_db)):
     if not deck.outline_json:
         raise HTTPException(409, "请先生成并确认提纲")
     options = json.loads(deck.options_json or "{}")
-    options.update(req.model_dump()); deck.options_json = json.dumps(options, ensure_ascii=False)
+    options.update(req.model_dump(exclude_none=True)); deck.options_json = json.dumps(options, ensure_ascii=False)
     deck.status = "pending"; deck.error_msg = None; db.commit()
     task = submit("deck_render", lambda record: render_deck_task(record, deck.id), book_id=deck.book_id)
     return {"deck_id": deck.id, "task_id": task.id}

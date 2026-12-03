@@ -8,7 +8,7 @@
       </div>
       <template #actions><div class="library-primary-actions">
         <el-button :loading="demoLoading" @click="loadDemo">试读演示资料</el-button>
-        <KeycapCard compact :variant="searchPanelOpen ? 'primary' : 'warm'" aria-haspopup="dialog" :aria-expanded="searchPanelOpen" @click="searchPanelOpen = true">全文检索</KeycapCard>
+        <KeycapCard compact :variant="searchPanelOpen ? 'primary' : 'warm'" aria-haspopup="dialog" :aria-expanded="searchPanelOpen" @click="openSearchPanel">全文检索</KeycapCard>
         <el-upload :show-file-list="false" :auto-upload="false" :on-change="handleBatchSelect" multiple accept=".pdf,.docx,.pptx" :disabled="uploading">
           <KeycapCard compact variant="warm" :loading="uploading">批量导入</KeycapCard>
         </el-upload>
@@ -46,6 +46,7 @@
               </div>
               <div class="header-actions">
                 <template v-if="typeof selectedShelf === 'number'">
+                  <ContinueWork scope-type="shelf" :scope-id="selectedShelf" />
                   <el-button type="primary" plain @click="router.push({ path: '/chat', query: { shelfId: selectedShelf } })">书架助手</el-button>
                   <el-button tag="a" :href="shelfExportUrl(selectedShelf)" download title="导出当前书架的全部直属文献、笔记和引用位置">导出资料包</el-button>
                 </template>
@@ -129,6 +130,10 @@
         <el-dialog v-model="searchPanelOpen" title="全文检索" class="fulltext-dialog" width="min(860px, calc(100vw - 24px))" top="6vh" append-to-body :close-on-click-modal="false" @opened="searchInput?.focus()">
           <div class="fulltext-content">
           <div class="search-filters">
+            <el-select v-if="typeof selectedShelf === 'number'" v-model="searchScope" aria-label="检索范围" size="small" style="width: 150px" @change="clearSearchResults">
+              <el-option label="当前书架" value="shelf" />
+              <el-option label="全部资料" value="all" />
+            </el-select>
             <el-select v-model="searchCategory" placeholder="全部分类" clearable size="small" style="width: 120px" @change="clearSearchResults">
               <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
             </el-select>
@@ -137,7 +142,7 @@
             ref="searchInput"
             v-model="searchQ"
             aria-label="全文检索关键词"
-            placeholder="输入关键词，跨全部资料搜索（向量+全文+子串三路融合）"
+            placeholder="输入关键词检索正文"
             clearable
             @keyup.enter="doSearch()"
             @clear="clearSearchResults"
@@ -277,6 +282,7 @@
 <script setup>
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ContinueWork from '../components/ContinueWork.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MoreFilled } from '@element-plus/icons-vue'
 import { listBooks, uploadBook, uploadBookBatch, deleteBook, getBook, searchBooks, classifyAllBooks, setBookCategory, deepAnalyze, updateArchiveProfile,
@@ -318,6 +324,7 @@ const searchPage = ref(1)
 let searchRequestId = 0
 const searching = ref(false)
 const searchCategory = ref(null)
+const searchScope = ref('all')
 const categories = ref([])
 const libraryQ = ref('')
 const libraryCategory = ref(null)
@@ -683,6 +690,11 @@ const clearSearchResults = () => {
   searchPage.value = 1
   searching.value = false
 }
+const openSearchPanel = () => {
+  searchScope.value = typeof selectedShelf.value === 'number' ? 'shelf' : 'all'
+  clearSearchResults()
+  searchPanelOpen.value = true
+}
 const doSearch = async (page = 1) => {
   if (!searchQ.value.trim()) return
   const requestId = ++searchRequestId
@@ -691,6 +703,7 @@ const doSearch = async (page = 1) => {
   try {
     const params = { q: searchQ.value, page: searchPage.value, page_size: 20 }
     if (searchCategory.value) params.category = searchCategory.value
+    if (searchScope.value === 'shelf' && typeof selectedShelf.value === 'number') params.shelf_id = selectedShelf.value
     const result = await searchBooks(params)
     if (requestId === searchRequestId) results.value = result
   } catch (e) {
@@ -703,7 +716,7 @@ const doSearch = async (page = 1) => {
 const searchKeyword = (kw) => {
   // 关键词芯片点击：赋值后立即搜索（不用事件对象，避免被当作 kw 传入）
   searchQ.value = kw
-  searchPanelOpen.value = true
+  openSearchPanel()
   doSearch()
 }
 

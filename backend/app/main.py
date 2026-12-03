@@ -21,7 +21,7 @@ from backend.app.core.config import settings as app_settings
 from backend.app.core.database import Base, engine
 from backend.app.services.rag import fts
 
-API_REVISION = 15
+API_REVISION = 16
 READY_PROTOCOL = 1
 _frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
@@ -324,7 +324,7 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="Study assistant", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="Study assistant", version="3.1.0", lifespan=lifespan)
 
 
 class SPAStaticFiles(StaticFiles):

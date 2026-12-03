@@ -53,6 +53,9 @@ def generate_quizzes(book_id: int, req: QuizGenReq | None = None, db: Session = 
     chapters = db.scalars(q.order_by(Chapter.order_index)).all()
     if not chapters:
         raise HTTPException(400, "书籍没有章节")
+    selected_ids = [chapter.id for chapter in chapters]
+    if req and req.chapter_ids and set(req.chapter_ids) - set(selected_ids):
+        raise HTTPException(400, "部分章节不存在或不属于当前书籍")
 
     async def run(record):
         from backend.app.core.database import SessionLocal
@@ -60,7 +63,12 @@ def generate_quizzes(book_id: int, req: QuizGenReq | None = None, db: Session = 
         # 后台线程独立 Session（不共享请求级 Session，避免生命周期/线程安全问题）
         db2 = SessionLocal()
         try:
-            chs = db2.scalars(select(Chapter).where(Chapter.book_id == book_id).order_by(Chapter.order_index)).all()
+            chs = db2.scalars(
+                select(Chapter).where(Chapter.book_id == book_id, Chapter.id.in_(selected_ids))
+                .order_by(Chapter.order_index)
+            ).all()
+            if len(chs) != len(selected_ids):
+                raise ValueError("章节已更新，请重新选择出题范围")
             # 从数据库读取当前通用模型路由，尊重用户选择的模型 ID。
             cfg = load_llm_config(db2, "utility")
             provider = LLMRouter.get("auto", cfg)
@@ -107,7 +115,7 @@ def generate_quizzes(book_id: int, req: QuizGenReq | None = None, db: Session = 
         finally:
             db2.close()
 
-    record = submit("quizzes", run)
+    record = submit("quizzes", run, book_id=book_id)
     return {"task_id": record.id, "estimated": len(chapters) * 10}
 
 

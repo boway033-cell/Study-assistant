@@ -264,6 +264,9 @@ def _replace_word_output(row: WritingOutput, text: str) -> None:
         row.output_file_path = destination.name
     temporary = destination.with_name(f".{destination.stem}-{uuid.uuid4().hex[:8]}.tmp.docx")
     try:
+        review = _loads(row.audit_json, {}).get("source_claim_review", [])
+        if row.kind == "study_report" and review:
+            text = text + "\n\n## 来源报告的主张复核记录\n\n" + "\n".join("- " + item for item in review)
         create_word_output(row.title, text, temporary)
         try:
             temporary.replace(destination)
@@ -675,7 +678,11 @@ def output_from_study_report(report_id: int, db: Session = Depends(get_db)):
     title = (report.focus or f"研究报告 {report_id}").strip()[:255]
     fingerprint = content_fingerprint(report.focus, report.content, report.claims_json,
                                       report.selection_json)
-    audit = {"source_report_id": report_id, "content_manifest": [{"type": "report",
+    from backend.app.services.research_audit import claim_review_lines
+    review = claim_review_lines(_loads(report.claims_json, []),
+                                _loads(report.selection_json, {}).get("claims_reviewed_at"))
+    audit = {"source_report_id": report_id, "source_claim_review": review,
+             "content_manifest": [{"type": "report",
              "id": report_id, "title": title, "fingerprint": fingerprint}],
              "book_ids": _loads(report.book_ids_json, []), "handoff": "study_report"}
     row = WritingOutput(kind="study_report", title=title, input_type="text",

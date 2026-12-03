@@ -1,7 +1,10 @@
 """模型连接、任务路由与本机设置 API。"""
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from datetime import datetime, timezone
 import re
 import shutil
 import uuid
@@ -10,6 +13,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,6 +28,50 @@ from backend.app.services.llm import (LLM_TASKS, PROFILES_KEY, ROUTING_KEY, LLMR
 
 router = APIRouter(prefix="/api", tags=["settings"])
 _PROFILES_KEY = PROFILES_KEY
+_backup_lock = threading.Lock()
+
+
+def _portable_backup_path() -> Path:
+    return app_settings.data_dir / "backups" / "portable" / "latest.zip"
+
+
+@router.get("/settings/library-backup")
+def library_backup_status():
+    path = _portable_backup_path()
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return {"available": False}
+    created = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+    return {"available": True, "created_at": created.isoformat(), "bytes": stat.st_size}
+
+
+@router.post("/settings/library-backup")
+async def create_library_backup():
+    from scripts.maintenance.backup import BackupError, create_archive
+
+    def write_backup():
+        if not _backup_lock.acquire(blocking=False):
+            raise HTTPException(409, "已有资料库备份正在生成")
+        try:
+            create_archive(app_settings.data_dir, _portable_backup_path())
+        except (BackupError, OSError) as exc:
+            raise HTTPException(500, f"备份未完成：{exc}") from exc
+        finally:
+            _backup_lock.release()
+
+    await asyncio.to_thread(write_backup)
+    return library_backup_status()
+
+
+@router.get("/settings/library-backup/download")
+def download_library_backup():
+    path = _portable_backup_path()
+    if not path.is_file():
+        raise HTTPException(404, "请先生成资料库备份")
+    stamp = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d-%H%M%S")
+    return FileResponse(path, filename=f"study-assistant-backup-{stamp}.zip", media_type="application/zip",
+                        headers={"Cache-Control": "no-store"})
 
 
 class CompatibleProviderWrite(BaseModel):

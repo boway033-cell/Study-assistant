@@ -182,14 +182,17 @@ const openGen = () => {
   genChapter.value = null
   genChapters.value = []
   genProgress.value = 0
+  if (genBook.value) onGenBook()
 }
 
 const onGenBook = async () => {
   genChapter.value = null
   genChapters.value = []
   if (!genBook.value) return
+  const bookId = genBook.value
   try {
-    const detail = await getBook(genBook.value)
+    const detail = await getBook(bookId)
+    if (bookId !== genBook.value) return
     const flat = []
     const walk = (nodes, depth) => {
       for (const n of nodes) {

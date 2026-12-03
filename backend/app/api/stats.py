@@ -1,7 +1,9 @@
 """个人知识库洞察：质量、结构覆盖、知识沉淀、来源链与研究输出。"""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
@@ -23,6 +25,63 @@ from backend.app.models import (
 )
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
+
+
+@router.get("/continue")
+def continue_work(scope_type: Literal["shelf", "project"], scope_id: int, db: Session = Depends(get_db)):
+    from backend.app.services.assistant_scope import resolve_scope
+
+    book_ids, name = resolve_scope(db, scope_type, scope_id)
+    ready = set(db.scalars(select(Book.id).where(Book.id.in_(book_ids), Book.status == "ready")))
+    reading = db.execute(select(Book.id, Book.title, PaperProfile.progress_page)
+                         .join(PaperProfile, PaperProfile.book_id == Book.id)
+                         .where(Book.id.in_(ready), PaperProfile.last_read_at.is_not(None))
+                         .order_by(PaperProfile.last_read_at.desc()).limit(4))
+    entries = [{"kind": "阅读", "title": row.title, "detail": f"第 {row.progress_page or 1} 页",
+                "path": f"/reader/{row.id}?page={row.progress_page or 1}"} for row in reading]
+    if not ready:
+        return {"name": name, "items": entries}
+
+    # Match only reports whose full bibliography is within the current scope.
+    report_ids = func.json_each(func.iif(func.json_valid(StudyReport.book_ids_json),
+                                         StudyReport.book_ids_json, "[]")).table_valued("value")
+    scoped_reports = (select(StudyReport).where(
+        select(report_ids.c.value).exists(),
+        ~select(report_ids.c.value).where(report_ids.c.value.not_in(ready)).exists(),
+    ))
+    reports = db.scalars(scoped_reports.order_by(StudyReport.created_at.desc(), StudyReport.id.desc()).limit(5)).all()
+    for report in reports:
+        selection = json.loads(report.selection_json or "{}")
+        claims = json.loads(report.claims_json or "[]")
+        needs_review = sum(1 for claim in claims if isinstance(claim, dict)
+                           and (not selection.get("claims_reviewed_at") or claim.get("human_review_required", True)))
+        detail = f"{needs_review} 条主张待核查" if needs_review else "研究报告"
+        if (selection.get("source_audit") or {}).get("status") in {"failed", "running", "queued"}:
+            detail += " · 审计待完成"
+        entries.append({"kind": "研读", "title": report.focus or "研究报告", "detail": detail,
+                        "book_ids": json.loads(report.book_ids_json), "path": f"/study?reportId={report.id}"})
+
+    report_keys = [f"study-report:{report.id}" for report in reports]
+    output_books = func.json_each(func.iif(func.json_valid(WritingOutput.audit_json),
+                                           WritingOutput.audit_json, "{}"), "$.book_ids").table_valued("value")
+    matching_outputs = (select(WritingOutput).where(or_(
+        WritingOutput.source_text.in_(report_keys),
+        select(output_books.c.value).exists()
+        & ~select(output_books.c.value).where(output_books.c.value.not_in(ready)).exists(),
+    )).order_by(WritingOutput.created_at.desc(), WritingOutput.id.desc()).limit(3))
+    entries.extend({"kind": "写作", "title": row.title, "detail": "打开作品",
+                    "path": f"/writing?outputId={row.id}"} for row in db.scalars(matching_outputs))
+
+    deck_books = func.json_each(func.iif(func.json_valid(PresentationDeck.selection_json),
+                                         PresentationDeck.selection_json, "{}"), "$.books").table_valued("value")
+    deck_book_id = func.json_extract(deck_books.c.value, "$.id")
+    decks = db.scalars(select(PresentationDeck).where(
+        PresentationDeck.book_id.in_(ready), PresentationDeck.status.in_(("outline_ready", "done")),
+        ~select(deck_book_id).where(deck_book_id.not_in(ready)).exists(),
+    ).order_by(PresentationDeck.updated_at.desc()).limit(3))
+    entries.extend({"kind": "汇报", "title": deck.title, "detail": "提纲待确认" if deck.status == "outline_ready" else "PPTX 已生成",
+                    "path": f"/literature-workbench?tab=records&deckId={deck.id}"} for deck in decks)
+    return {"name": name, "items": entries}
 
 
 def _count(db: Session, model, *where) -> int:

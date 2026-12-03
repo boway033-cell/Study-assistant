@@ -1,21 +1,22 @@
+from datetime import datetime
 from uuid import uuid4
 
 
 def test_knowledge_base_insights_follow_the_research_lifecycle():
     from fastapi.testclient import TestClient
-    from sqlalchemy import delete
+    from sqlalchemy import delete, insert
 
     from backend.app.core.database import SessionLocal
     from backend.app.main import app
     from backend.app.models import (
         Annotation, Book, Chapter, Chunk, EvidenceCard, KnowledgeNote, PaperProfile,
-        PresentationDeck, StudyReport, WritingOutput,
+        PresentationDeck, Shelf, StudyReport, WritingOutput, shelf_books,
     )
 
     marker = uuid4().hex
     db = SessionLocal()
     book_id = None
-    output_id = report_id = deck_id = None
+    output_id = report_id = deck_id = shelf_id = None
     try:
         book = Book(
             title=f"insights-{marker}", file_path="insights.docx", file_type="docx",
@@ -32,7 +33,8 @@ def test_knowledge_base_insights_follow_the_research_lifecycle():
         db.add(chunk)
         db.flush()
         db.add_all([
-            PaperProfile(book_id=book.id, authors="Researcher", published_year=2026),
+            PaperProfile(book_id=book.id, authors="Researcher", published_year=2026,
+                         last_read_at=datetime.now(), progress_page=2),
             Annotation(book_id=book.id, page=1, rect_json="[]", text="原文证据", status="active"),
             KnowledgeNote(book_id=book.id, title="研究笔记", content="解释",
                           source_refs_json=f'["B{book.id}:CH{chapter.id}:P1:C{chunk.id}"]'),
@@ -46,6 +48,12 @@ def test_knowledge_base_insights_follow_the_research_lifecycle():
         db.add_all([report, output, deck])
         db.commit()
         report_id, output_id, deck_id = report.id, output.id, deck.id
+        shelf = Shelf(name=f"resume-{marker}")
+        db.add(shelf)
+        db.flush()
+        shelf_id = shelf.id
+        db.execute(insert(shelf_books).values(shelf_id=shelf_id, book_id=book_id))
+        db.commit()
 
         client = TestClient(app, base_url="http://127.0.0.1:8000")
         response = client.get("/api/stats/knowledge-base?days=30")
@@ -63,7 +71,17 @@ def test_knowledge_base_insights_follow_the_research_lifecycle():
         assert len(payload["activity"]) == 30
         assert "连续打卡" in payload["boundary"]
         assert client.get("/api/plan").status_code == 404
+        continued = client.get("/api/stats/continue", params={"scope_type": "shelf", "scope_id": shelf_id})
+        assert continued.status_code == 200
+        paths = {item["path"] for item in continued.json()["items"]}
+        assert {f"/reader/{book_id}?page=2", f"/study?reportId={report_id}",
+                f"/literature-workbench?tab=records&deckId={deck_id}"} <= paths
+        assert f"/writing?outputId={output_id}" not in paths
     finally:
+        if shelf_id:
+            db.execute(delete(shelf_books).where(shelf_books.c.shelf_id == shelf_id))
+            db.execute(delete(Shelf).where(Shelf.id == shelf_id))
+            db.commit()
         if book_id:
             db.execute(delete(EvidenceCard).where(EvidenceCard.book_id == book_id))
             db.execute(delete(KnowledgeNote).where(KnowledgeNote.book_id == book_id))

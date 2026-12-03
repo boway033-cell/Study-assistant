@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
@@ -16,9 +17,9 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("学习助手")]
 [assembly: AssemblyProduct("学习助手")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
-[assembly: AssemblyInformationalVersion("3.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
+[assembly: AssemblyInformationalVersion("3.1.0")]
 
 internal static class StudyAssistant
 {
@@ -693,7 +694,8 @@ internal sealed class StudyWindow : Form
                     {
                         picker.Title = "选择学习助手备份";
                         picker.Filter = "学习助手备份 (*.zip)|*.zip";
-                        if (picker.ShowDialog(this) == DialogResult.OK) await StartBackend(picker.FileName);
+                        if (picker.ShowDialog(this) == DialogResult.OK && ConfirmBackupContents(picker.FileName))
+                            await StartBackend(picker.FileName);
                         else Reply("choices");
                     }
                     break;
@@ -705,6 +707,23 @@ internal sealed class StudyWindow : Form
         catch (Exception error)
         {
             if (!leaving && !IsDisposed) Reply("error", error.Message);
+        }
+    }
+
+    private bool ConfirmBackupContents(string archive)
+    {
+        using (var zip = ZipFile.OpenRead(archive))
+        {
+            if (zip.GetEntry("study.db") == null)
+                throw new InvalidDataException("备份中缺少学习助手数据库 study.db。");
+            var files = zip.Entries.Where(entry => !String.IsNullOrEmpty(entry.Name)).ToList();
+            int originals = files.Count(entry => entry.FullName.StartsWith("uploads/", StringComparison.OrdinalIgnoreCase));
+            double size = files.Sum(entry => (double)entry.Length) / 1048576.0;
+            var message = String.Format(CultureInfo.CurrentCulture,
+                "{0}\n\n文献原件 {1} 个，共 {2} 个文件，解压约 {3:N1} MB。\n数据库中的笔记、报告和模型设置也会随备份导入。\n\n是否导入到新的资料库？",
+                Path.GetFileName(archive), originals, files.Count, size);
+            return MessageBox.Show(this, message, "预览资料库备份", MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         }
     }
 

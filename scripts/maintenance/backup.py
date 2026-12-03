@@ -296,7 +296,10 @@ def _copy_attachments(data_dir: Path, staging: Path) -> tuple[int, int, list[str
                     child,
                     destination,
                     symlinks=True,
-                    ignore=shutil.ignore_patterns(*SECRET_NAMES, *(prefix + "*" for prefix in SECRET_PREFIXES)),
+                    ignore=shutil.ignore_patterns(
+                        *SECRET_NAMES, *(prefix + "*" for prefix in SECRET_PREFIXES),
+                        *(["portable"] if name == "backups" else []),
+                    ),
                 )
                 dir_count += 1
                 for _, dirnames, filenames in os.walk(destination):
@@ -443,7 +446,8 @@ def _estimate_size(data_dir: Path) -> int:
     """估算数据目录大小（排除 SQLite 旁路文件），仅用于提前提示空间不足。"""
     total = 0
     for root, dirnames, filenames in os.walk(data_dir):
-        dirnames[:] = [name for name in dirnames if not _is_secret_name(name)]
+        dirnames[:] = [name for name in dirnames if not _is_secret_name(name)
+                       and not (Path(root) == data_dir / "backups" and name == "portable")]
         for filename in filenames:
             if filename == DB_NAME or _is_sqlite_sidecar(filename) or _is_secret_name(filename):
                 continue
@@ -476,6 +480,49 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quiet", action="store_true", help="减少过程输出（成功摘要与错误仍会输出）")
     parser.add_argument("--no-pause", action="store_true", help=argparse.SUPPRESS)  # backup.bat 自动化参数，脚本本身不会 pause
     return parser
+
+
+def create_archive(data_dir: Path, target: Path, *, work_parent: Path | None = None,
+                   quiet: bool = True) -> dict[str, int]:
+    """Build and validate a portable backup before publishing it atomically."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if work_parent is not None:
+        work_parent.mkdir(parents=True, exist_ok=True)
+    estimated = _estimate_size(data_dir)
+    try:
+        free_bytes = shutil.disk_usage(work_parent or Path(tempfile.gettempdir())).free
+    except OSError:
+        free_bytes = -1
+    if free_bytes >= 0 and estimated and free_bytes < estimated + 64 * 1024 * 1024:
+        raise BackupError(
+            f"临时目录可用空间不足：需要约 {_human_size(estimated)}，可用 {_human_size(free_bytes)}。"
+            "请清理磁盘，或用 --work-dir 指定空间充足的位置。"
+        )
+
+    staging = Path(tempfile.mkdtemp(prefix="study-assistant-backup-", dir=str(work_parent) if work_parent else None))
+    partial_zip = target.with_name(target.name + ".partial")
+    try:
+        if not quiet:
+            print(f"正在生成 {DB_NAME} 一致性快照 ...")
+        _snapshot_database(data_dir / DB_NAME, staging / DB_NAME)
+        if not quiet:
+            print("正在复制附件与索引目录 ...")
+        file_count, dir_count, skipped = _copy_attachments(data_dir, staging)
+        if skipped and not quiet:
+            print(f"按规则跳过：{'、'.join(sorted(skipped))}")
+        if not quiet:
+            print(f"正在压缩（{_human_size(estimated)}，约 {file_count} 个文件）...")
+        _zip_staging(staging, partial_zip)
+        if not quiet:
+            print("正在校验压缩包与数据库完整性 ...")
+        stats = verify_archive(partial_zip, staging)
+        os.replace(partial_zip, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        if partial_zip.exists():
+            partial_zip.unlink(missing_ok=True)
+
+    return {**stats, "attachment_files": file_count, "attachment_dirs": dir_count}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -536,43 +583,9 @@ def main(argv: list[str] | None = None) -> int:
         elif not args.quiet:
             print("停服检查: 未发现运行中的学习助手服务")
 
-        target.parent.mkdir(parents=True, exist_ok=True)
         work_parent = Path(args.work_dir).resolve() if args.work_dir else None
-        if work_parent is not None:
-            work_parent.mkdir(parents=True, exist_ok=True)
-        estimated = _estimate_size(data_dir)
-        try:
-            free_bytes = shutil.disk_usage(work_parent or Path(tempfile.gettempdir())).free
-        except OSError:
-            free_bytes = -1
-        if free_bytes >= 0 and estimated and free_bytes < estimated + 64 * 1024 * 1024:
-            raise BackupError(
-                f"临时目录可用空间不足：需要约 {_human_size(estimated)}，可用 {_human_size(free_bytes)}。"
-                "请清理磁盘，或用 --work-dir 指定空间充足的位置。"
-            )
-
-        staging = Path(tempfile.mkdtemp(prefix="study-assistant-backup-", dir=str(work_parent) if work_parent else None))
-        partial_zip = target.with_name(target.name + ".partial")
-        try:
-            if not args.quiet:
-                print(f"正在生成 {DB_NAME} 一致性快照 ...")
-            _snapshot_database(database, staging / DB_NAME)
-            if not args.quiet:
-                print("正在复制附件与索引目录 ...")
-            file_count, dir_count, skipped = _copy_attachments(data_dir, staging)
-            if skipped and not args.quiet:
-                print(f"按规则跳过：{'、'.join(sorted(skipped))}")
-            if not args.quiet:
-                print(f"正在压缩（{_human_size(estimated)}，约 {file_count} 个文件）...")
-            member_count = _zip_staging(staging, partial_zip)
-            if not args.quiet:
-                print("正在校验压缩包与数据库完整性 ...")
-            stats = verify_archive(partial_zip, staging)
-            os.replace(partial_zip, target)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-            if partial_zip.exists():
-                partial_zip.unlink(missing_ok=True)
+        stats = create_archive(data_dir, target, work_parent=work_parent, quiet=args.quiet)
+        file_count, dir_count = stats["attachment_files"], stats["attachment_dirs"]
 
         print("[OK] 备份成功")
         print(f"  来源: {data_dir}")

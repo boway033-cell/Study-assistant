@@ -83,14 +83,16 @@ test('reader prose hides machine anchors behind compact source notes', () => {
   assert.match(drawer, /citation_warning/)
 })
 
-test('research, writing, and PPTX share the selected-knowledge-object boundary', () => {
+test('research, writing, and PPTX retain selected material and traceable sources', () => {
   assert.match(study, /保存批判性审查到知识库/)
   assert.match(study, /跨文献关系/)
   assert.match(drawer, /<span>取材来源<\/span><WritingSourcePicker/)
   assert.doesNotMatch(drawer, /取材来源 <small>/)
   assert.match(drawer, /buildImitatePayload/)
-  assert.match(workbench, /知识对象（必选）/)
-  assert.match(workbench, /每页必须引用/)
+  assert.match(workbench, /研究报告、笔记与证据卡（可选）/)
+  assert.match(workbench, /analyze_originals:true/)
+  assert.match(workbench, /分析材料并生成 PPT 提纲/)
+  assert.match(workbench, /事实页写入 chunk、章节或页码来源/)
   assert.match(study, /人工复核/)
   assert.match(study, /updateStudyReportClaims/)
   assert.match(drawer, /source_freshness/)

@@ -15,15 +15,24 @@
         <div class="deck-workspace">
           <el-card shadow="never" class="scope-panel">
             <template #header><div class="panel-heading"><div><b>资料与证据范围</b><small>所有输出都受这里的选择约束</small></div></div></template>
-            <el-select v-model="form.book_id" filterable remote :remote-method="searchBookOptions" :loading="booksLoading" placeholder="搜索已解析文献" style="width:100%" @change="loadBook">
+            <el-select v-model="form.book_id" filterable remote :remote-method="searchBookOptions" :loading="booksLoading" placeholder="搜索已解析文献" style="width:100%" @change="changePrimaryBook">
               <el-option v-for="b in readyBooks" :key="b.id" :label="b.title" :value="b.id" />
             </el-select>
-            <div v-if="form.source_book_ids.length > 1" class="transferred-scope">
-              <b>研究报告来源 · {{ form.source_book_ids.length }} 本</b><span>已保留多书范围；下方目录只编辑主文献章节。</span>
+            <div class="scope-secondary-actions">
+              <el-button plain @click="sourceSearchVisible = true">AI 搜索文献</el-button>
+              <el-button plain @click="accessDrawer=true">获取或导入全文</el-button>
+              <el-button plain :disabled="!form.book_id" @click="rightsDrawer=true">来源与权利</el-button>
             </div>
-            <div class="scope-secondary-actions"><el-button plain @click="accessDrawer=true">获取或导入全文</el-button><el-button plain :disabled="!form.book_id" @click="rightsDrawer=true">来源与权利</el-button></div>
-            <div class="section-label">知识对象（必选）</div>
-            <el-select v-model="knowledgeKeys" multiple filterable collapse-tags :loading="knowledgeLoading" placeholder="选择笔记、证据卡或批判性审查报告" style="width:100%"><el-option v-for="item in knowledgeOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select>
+            <template v-if="form.book_id">
+              <div class="section-label">对照原文</div>
+              <el-select v-model="form.source_book_ids" multiple :multiple-limit="49" filterable remote collapse-tags
+                :remote-method="searchBookOptions" :loading="booksLoading" placeholder="可加入其他文献进行比较"
+                style="width:100%" @change="loadKnowledgeOptions">
+                <el-option v-for="b in readyBooks" :key="b.id" :label="b.title" :value="b.id" :disabled="b.id===form.book_id" />
+              </el-select>
+            </template>
+            <div class="section-label">研究报告、笔记与证据卡（可选）</div>
+            <el-select v-model="knowledgeKeys" multiple filterable collapse-tags :loading="knowledgeLoading" placeholder="选择笔记、证据卡或批判性审查报告" aria-label="选择报告与证据" style="width:100%"><el-option v-for="item in knowledgeOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select>
             <div class="section-label">章节范围</div>
             <el-tree ref="chapterTree" :data="chapters" node-key="id" show-checkbox @check="onChapterCheck"
               :props="{ label: 'title', children: 'children' }" class="chapter-tree" empty-text="选择文献后显示章节" />
@@ -41,6 +50,16 @@
             <el-form label-position="top">
               <div class="two-col"><el-form-item label="目标受众"><el-input v-model="form.audience" placeholder="例如：公共管理课程同学" /></el-form-item><el-form-item label="汇报用途"><el-input v-model="form.purpose" placeholder="例如：解释核心发现并讨论局限" /></el-form-item></div>
               <div class="two-col"><el-form-item label="汇报时长"><el-input-number v-model="form.duration_minutes" :min="5" :max="90" /><span class="field-unit">分钟</span></el-form-item><el-form-item label="目标页数"><el-input-number v-model="form.slide_count" :min="6" :max="18" /><span class="field-unit">页</span></el-form-item></div>
+              <el-form-item label="幻灯片主题">
+                <div class="deck-themes">
+                  <button v-for="theme in themeOptions" :key="theme.value" type="button"
+                    :class="{ active: form.theme === theme.value }" :aria-pressed="form.theme === theme.value"
+                    @click="form.theme = theme.value">
+                    <span class="theme-sample" :style="{ '--sample-cover': theme.cover, '--sample-accent': theme.accent, '--sample-paper': theme.paper }"><i></i><i></i></span>
+                    <span>{{ theme.label }}</span>
+                  </button>
+                </div>
+              </el-form-item>
               <el-form-item label="使用场景"><el-segmented v-model="form.use_scope" :options="useScopeOptions" /></el-form-item>
               <el-collapse class="advanced-settings"><el-collapse-item title="高级证据与图像设置" name="advanced"><el-form-item label="证据取样预算"><el-slider v-model="form.max_source_chars" :min="16000" :max="100000" :step="4000" show-input /></el-form-item><el-checkbox v-model="form.include_figures">优先选择支持核心主张的来源图像</el-checkbox><el-checkbox v-if="form.include_figures" v-model="form.rights_acknowledged">我已核对所选资源的使用范围；未知权利内容仍可能被排除</el-checkbox></el-collapse-item></el-collapse>
             </el-form>
@@ -48,14 +67,14 @@
               <header><b>生成条件</b><small>来源、权利与输出规则集中确认</small></header>
             <div class="gate-list">
               <div :class="{ready:form.book_id}"><i>{{ form.book_id ? '✓' : '1' }}</i><span><b>来源已限定</b><small>{{ form.book_id ? scopeSummary : '请选择主文献' }}</small></span></div>
-              <div :class="{ready:knowledgeKeys.length}"><i>{{ knowledgeKeys.length ? '✓' : '2' }}</i><span><b>取材对象已选</b><small>{{ knowledgeKeys.length ? `${knowledgeKeys.length} 个知识对象；每页必须引用` : '请选择笔记、证据卡或批判性审查报告' }}</small></span></div>
+              <div :class="{ready:form.book_id}"><i>{{ form.book_id ? '✓' : '2' }}</i><span><b>原文与研究材料</b><small>{{ knowledgeKeys.length ? '综合原文与 ' + knowledgeKeys.length + ' 项研究材料' : '直接从所选原文提炼汇报内容' }}</small></span></div>
               <div class="ready"><i>✓</i><span><b>证据叙事</b><small>一页一个主张，按论文类型组织论证</small></span></div>
               <div class="ready"><i>✓</i><span><b>来源可回溯</b><small>事实页写入 chunk、章节或页码来源</small></span></div>
               <div :class="{ready:!form.include_figures || form.rights_acknowledged}"><i>{{ !form.include_figures || form.rights_acknowledged ? '✓' : '!' }}</i><span><b>图像权利</b><small>{{ !form.include_figures ? '本次不复用来源图像' : form.rights_acknowledged ? '已确认，仍会执行资源门禁' : '请在高级设置中确认使用范围' }}</small></span></div>
             </div>
             <div class="output-spec"><b>默认输出</b><span>中文可编辑 PPTX</span><span>术语保持一致</span><span>逐页演讲者备注</span><span>真实渲染与溢出检查</span></div>
-            <el-button class="generate" type="primary" size="large" :loading="generating" :disabled="!form.book_id || !knowledgeKeys.length" @click="generate">从已选知识对象生成提纲</el-button>
-            <p class="generate-tip">AI 只使用所选来源；资料不足时保留缺口，不补写未经支持的结论。</p>
+            <el-button class="generate" type="primary" size="large" :loading="generating" :disabled="!form.book_id || deckTask.active || knowledgeLoading" @click="generate">分析材料并生成 PPT 提纲</el-button>
+            <p class="generate-tip">提纲生成会将所选资料片段发给设置中的汇报模型。生成后可编辑每页论点、版式和讲稿。</p>
             <section v-if="deckTask.active" class="deck-task-monitor" aria-live="polite">
               <header><b>{{ deckTask.kind === 'render' ? 'PPTX 生成进度' : '提纲生成进度' }}</b></header>
               <el-progress :percentage="deckTask.progress" :indeterminate="deckTask.progress === 0" :stroke-width="8" />
@@ -65,6 +84,33 @@
           </el-card>
         </div>
     </section>
+
+    <el-dialog v-model="sourceSearchVisible" title="AI 搜索文献" width="min(780px, 94vw)">
+      <form class="source-search-form" @submit.prevent="runSourceSearch">
+        <el-input v-model="sourceSearchQuery" maxlength="300" placeholder="输入研究主题、问题或关键词" aria-label="文献搜索主题" />
+        <el-button native-type="submit" type="primary" :loading="sourceSearching">搜索</el-button>
+      </form>
+      <el-checkbox v-model="searchOnline">同时搜索 Crossref 学术书目</el-checkbox>
+      <p class="source-search-hint">汇报模型会改写检索主题。开启在线搜索时，搜索词也会发给 Crossref。</p>
+      <div v-if="sourceSearchResult" class="source-search-results">
+        <p class="source-search-hint">{{ sourceSearchResult.ai_expanded ? 'AI 检索词' : '检索词' }}　{{ sourceSearchResult.queries.local }}<template v-if="searchedOnline"> ／ {{ sourceSearchResult.queries.online }}</template></p>
+        <h3>本机资料</h3>
+        <p v-if="!sourceSearchResult.local.length" class="source-search-hint">没有匹配的本机正文。</p>
+        <article v-for="hit in sourceSearchResult.local" :key="hit.book_id">
+          <div><b>{{ hit.title }}</b><p>{{ hit.page_start ? '第 ' + hit.page_start + ' 页 · ' : '' }}{{ hit.excerpt }}</p></div>
+          <el-button link type="primary" :disabled="selectedBookIds.includes(hit.book_id)" @click="addSearchSource(hit)">{{ selectedBookIds.includes(hit.book_id) ? '已选' : '加入取材' }}</el-button>
+        </article>
+        <template v-if="searchedOnline">
+          <h3>在线文献</h3>
+          <el-alert v-if="sourceSearchResult.online_error" :title="sourceSearchResult.online_error" type="warning" :closable="false" />
+          <p v-else-if="!sourceSearchResult.online.length" class="source-search-hint">没有匹配的在线文献。</p>
+          <article v-for="hit in sourceSearchResult.online" :key="hit.doi">
+            <div><b>{{ hit.title }}</b><p>{{ hit.year || '' }} {{ hit.container_title }} · {{ hit.doi }}</p><p v-if="hit.abstract">{{ hit.abstract.slice(0, 220) }}</p></div>
+            <el-button link type="primary" @click="openOnlineHit(hit)">获取全文</el-button>
+          </article>
+        </template>
+      </div>
+    </el-dialog>
 
     <el-drawer v-model="accessDrawer" title="获取或导入全文" size="min(1080px,96vw)" append-to-body>
         <div class="access-route" aria-label="全文获取流程">
@@ -121,7 +167,7 @@
             <el-table-column label="当前阶段" width="110"><template #default="{row}"><el-tag :type="row.status==='done'?'success':row.status==='failed'?'danger':'warning'">{{ statusLabel(row.status) }}</el-tag></template></el-table-column>
             <el-table-column label="证据覆盖" width="130"><template #default="{row}">{{ percent(row.qa?.coverage?.content_coverage) }} / {{ percent(row.qa?.coverage?.structure_coverage) }}</template></el-table-column>
             <el-table-column label="来源审计" width="120"><template #default="{row}">{{ row.qa?.claim_source?.ok ? '已通过' : row.qa?.claim_source?.blocking_slides?.length ? `${row.qa.claim_source.blocking_slides.length} 页待处理` : '待执行' }}</template></el-table-column>
-            <el-table-column label="操作" width="250"><template #default="{row}"><el-button v-if="row.outline_editable" link type="primary" @click="openOutline(row)">审阅提纲</el-button><el-button v-if="row.preview_count" link @click="openPreview(row)">视觉预览</el-button><el-link v-if="row.download_ready" type="success" :href="presentationDownloadUrl(row.id)">下载 PPTX</el-link></template></el-table-column>
+            <el-table-column label="操作" width="250"><template #default="{row}"><el-button v-if="row.outline_editable" link type="primary" @click="openOutline(row)">{{ row.download_ready ? '编辑与美化' : '审阅提纲' }}</el-button><el-button v-if="row.preview_count" link @click="openPreview(row)">视觉预览</el-button><small v-else-if="row.download_ready && row.preview_status" class="preview-status">{{ row.preview_status === 'unavailable' ? '本机无法预览' : '预览未完成' }}</small><el-link v-if="row.download_ready" type="success" :href="presentationDownloadUrl(row.id)">下载 PPTX</el-link></template></el-table-column>
           </el-table>
         </el-card>
     </el-drawer>
@@ -134,10 +180,10 @@
       </div>
       <div v-if="activeSlide" class="outline-workspace">
         <aside class="outline-nav"><div class="outline-nav-title"><b>页面顺序</b><span>{{ outlineDraft.length }} 页</span></div><button v-for="(slide,index) in outlineDraft" :key="index" :class="{active:activeSlideIndex===index,warning:auditForSlide(index+1)?.issues?.length}" @click="activeSlideIndex=index"><i>{{ String(index+1).padStart(2,'0') }}</i><span><b>{{ slide.title || '未命名页面' }}</b><small>{{ index===0 ? '封面' : slide.claim || '尚未填写主张' }}</small></span></button><el-button plain class="outline-add" @click="addSlide">＋ 添加一页</el-button></aside>
-        <main class="outline-editor"><div class="outline-editor-head"><div><span>第 {{ activeSlideIndex+1 }} 页</span><b>{{ activeSlideIndex===0 ? '封面信息' : '页面内容与叙事职责' }}</b></div><div><el-button text :disabled="activeSlideIndex===0" @click="moveSlide(activeSlideIndex,-1)">上移</el-button><el-button text :disabled="activeSlideIndex===outlineDraft.length-1" @click="moveSlide(activeSlideIndex,1)">下移</el-button><el-button text type="danger" :disabled="activeSlideIndex===0 || outlineDraft.length<=2" @click="removeActiveSlide">删除</el-button></div></div><label>页面标题<el-input v-model="activeSlide.title" maxlength="70" show-word-limit placeholder="用一句可直接讲出的结论作为标题" /></label><label v-if="activeSlideIndex>0">本页核心主张<el-input v-model="activeSlide.claim" type="textarea" :rows="3" maxlength="220" show-word-limit placeholder="这一页希望听众理解、相信或讨论什么？" /></label><label v-if="activeSlideIndex>0">支撑要点<el-input v-model="activeSlide.bulletsText" type="textarea" :rows="6" placeholder="每行一个要点，最多四条；细节放入演讲者备注。" /></label><div class="slide-writing-rule"><b>页面写作规则</b><span>一个叙事职责 · 一个主要主张 · 证据解释紧随事实 · 不用语言掩盖证据缺口</span></div></main>
+        <main class="outline-editor"><div class="outline-editor-head"><div><span>第 {{ activeSlideIndex+1 }} 页</span><b>{{ activeSlideIndex===0 ? '封面信息' : '页面内容与叙事职责' }}</b></div><div><el-button text :disabled="activeSlideIndex<=1" @click="moveSlide(activeSlideIndex,-1)">上移</el-button><el-button text :disabled="activeSlideIndex===0 || activeSlideIndex===outlineDraft.length-1" @click="moveSlide(activeSlideIndex,1)">下移</el-button><el-button text type="danger" :disabled="activeSlideIndex===0 || outlineDraft.length<=2" @click="removeActiveSlide">删除</el-button></div></div><label>页面标题<el-input v-model="activeSlide.title" maxlength="70" show-word-limit placeholder="用一句可直接讲出的结论作为标题" /></label><label v-if="activeSlideIndex>0">本页核心主张<el-input v-model="activeSlide.claim" type="textarea" :rows="3" maxlength="220" show-word-limit placeholder="这一页希望听众理解、相信或讨论什么？" /></label><label v-if="activeSlideIndex>0">支撑要点<el-input v-model="activeSlide.bulletsText" type="textarea" :rows="6" placeholder="每行一个要点，最多四条；细节放入演讲者备注。" /></label><label v-if="activeSlideIndex>0">页面版式<el-select v-model="activeSlide.layout"><el-option v-for="layout in layoutOptions" :key="layout.value" :label="layout.label" :value="layout.value" /></el-select></label><label>演讲者备注<el-input v-model="activeSlide.speaker_notes" type="textarea" :rows="3" maxlength="1000" /></label></main>
         <aside class="outline-source"><div class="outline-source-title"><b>来源与审计</b><span>{{ activeSlideIndex===0 ? '封面无需来源' : `${activeSlide.source_ids?.length || 0} 个来源` }}</span></div><template v-if="activeSlideIndex>0"><el-select v-model="activeSlide.source_ids" multiple filterable collapse-tags placeholder="至少选择一个来源" style="width:100%"><el-option v-for="source in sourceOptions" :key="source.value" :label="source.label" :value="source.value" /></el-select><div v-if="activeSlideAudit?.issues?.length" class="audit-issues"><b>需要处理</b><span v-for="issue in activeSlideAudit.issues" :key="issue">{{ issue }}</span></div><div v-else class="audit-pass"><b>当前页没有阻断问题</b><span>保存后仍会重新检查数字、关键词和来源定位。</span></div></template><div class="source-note"><b>演讲者备注</b><span>最终文件会为外部主张与素材写入来源块；内部规划说明不会出现在观众可见页面。</span></div></aside>
       </div>
-      <template #footer><el-button @click="outlineVisible=false">稍后继续</el-button><el-button :loading="savingOutline" @click="saveOutline">保存并重新审计</el-button><el-button type="primary" :loading="rendering" @click="submitRender">确认提纲并生成 PPTX</el-button></template>
+      <template #footer><div class="outline-footer"><el-select v-model="renderTheme" aria-label="生成主题" style="width: 140px"><el-option v-for="theme in themeOptions" :key="theme.value" :label="theme.label" :value="theme.value" /></el-select><div><el-button @click="outlineVisible=false">稍后继续</el-button><el-button :loading="savingOutline" @click="saveOutline">保存并重新审计</el-button><el-button type="primary" :loading="rendering" :disabled="deckTask.active" @click="submitRender">{{ editingDeck?.manifest?.editable ? '应用主题并重新生成' : '确认提纲并生成 PPTX' }}</el-button></div></div></template>
     </el-dialog>
     <el-dialog v-model="previewVisible" title="PowerPoint 视觉验收" width="min(1200px,96vw)">
       <div v-if="previewDeck" class="preview-toolbar"><div><b>{{ previewDeck.preview_count }} 页已渲染</b><span>逐页检查标题换行、内容溢出、图像裁切与视觉一致性</span></div><el-tag :type="previewDeck.qa?.visual?.ok ? 'success' : 'warning'">{{ previewDeck.qa?.visual?.ok ? '视觉检查通过' : '存在待复核项' }}</el-tag></div>
@@ -163,7 +209,8 @@ import StudyCommandBar from '../components/StudyCommandBar.vue'
 import { listBooks, getBook, listPresentations, presentationDownloadUrl,
   createPresentationOutline, updatePresentationOutline, renderPresentation, getPresentation, presentationPreviewUrl,
   getLiteratureConfig, updateLiteratureConfig, resolveLiterature, importOpenAccess, openLibraryHandoff, openBrowserHandoff,
-  listLiteratureResources, createLiteratureResource, updateLiteratureResource, listKnowledgeRecords, studyReports } from '../api'
+  listLiteratureResources, createLiteratureResource, updateLiteratureResource, listKnowledgeRecords, studyReports, getStudyReport,
+  searchPresentationSources, subscribeTask } from '../api'
 import { notifyTaskSubmitted } from '../stores/taskCenter'
 import { createSequencer } from '../utils/requestSequencer'
 
@@ -175,10 +222,10 @@ const recordsDrawer = ref(route.query.tab === 'records')
 const taskRecords = ref(null)
 const recordsLoading = ref(false)
 const recordsRequests = createSequencer()
+const knowledgeRequests = createSequencer()
 const books = ref([]); const chapters = ref([]); const chapterTree = ref(); const decks = ref([]); const checkedChapterCount = ref(0)
 const booksLoading = ref(false)
 const generating = ref(false); const resolving = ref(false); const candidates = ref([]); const accessSearched = ref(false); const importingUrl = ref(''); const savingConfig = ref(false)
-const submittedTaskId = ref('')
 const deckTask = ref({ active: false, kind: '', taskId: '', progress: 0, stage: '', status: '' })
 const deckAbort = new AbortController()
 const parseStoredList = (key) => { try { const value=JSON.parse(sessionStorage.getItem(key)||'[]'); return Array.isArray(value)?value.map(Number).filter(Number.isInteger):[] } catch { return [] } }
@@ -186,7 +233,25 @@ const transferredBookIds = parseStoredList('deckSourceBookIds')
 const transferredChapterIds = ref(parseStoredList('deckSourceChapterIds'))
 const transferredReportId = Number(sessionStorage.getItem('deckSourceReportId')) || null
 const primaryBookId = Number(route.query.bookId) || transferredBookIds[0] || null
-const form = ref({ book_id: primaryBookId, source_book_ids: transferredBookIds.length ? transferredBookIds : (primaryBookId ? [primaryBookId] : []), source_report_id: transferredReportId, selected_text: sessionStorage.getItem('deckSelectedText') || '', resource_ids: [], audience: '课题组', purpose: '文献精读汇报', duration_minutes: 15, slide_count: 12, max_source_chars: 52000, use_scope: 'personal', include_figures: true, rights_acknowledged: false })
+const form = ref({ book_id: primaryBookId, source_book_ids: transferredBookIds.filter(id => id !== primaryBookId), source_report_id: transferredReportId, selected_text: sessionStorage.getItem('deckSelectedText') || '', resource_ids: [], audience: '课题组', purpose: '文献精读汇报', duration_minutes: 15, slide_count: 12, max_source_chars: 52000, use_scope: 'personal', include_figures: true, rights_acknowledged: false, theme: 'editorial' })
+const themeOptions = [
+  { value: 'editorial', label: '书刊暖绿', cover: '#18322f', accent: '#9c4c31', paper: '#f7f4eb' },
+  { value: 'conference', label: '学术深蓝', cover: '#102039', accent: '#166095', paper: '#f2f7fa' },
+  { value: 'minimal', label: '简约浅紫', cover: '#f3f1fa', accent: '#50488a', paper: '#fff' },
+]
+const layoutOptions = [
+  { value: 'auto', label: '自动匹配内容' }, { value: 'statement', label: '突出核心判断' },
+  { value: 'evidence', label: '原文证据与图像' }, { value: 'comparison', label: '双栏对照' },
+  { value: 'cards', label: '并列要点' },
+]
+const renderTheme = ref('editorial')
+const sourceSearchVisible = ref(false)
+const sourceSearchQuery = ref('')
+const searchOnline = ref(false)
+const searchedOnline = ref(false)
+const sourceSearching = ref(false)
+const sourceSearchResult = ref(null)
+const selectedBookIds = computed(() => [...new Set([form.value.book_id, ...form.value.source_book_ids].filter(Boolean))])
 const knowledgeKeys = ref(transferredReportId ? [`report:${transferredReportId}`] : [])
 const knowledgeOptions = ref([]), knowledgeLoading = ref(false)
 for (const key of ['deckSelectedText','deckSourceBookIds','deckSourceReportId','deckSourceChapterIds']) sessionStorage.removeItem(key)
@@ -208,10 +273,10 @@ const sourceOptions = computed(() => (editingDeck.value?.selection?.sources || [
 const scopeSummary = computed(() => {
   if (!form.value.book_id) return '尚未选择文献'
   const segments = []
-  if (form.value.source_book_ids.length > 1) segments.push(`${form.value.source_book_ids.length} 本来源`)
+  if (selectedBookIds.value.length > 1) segments.push(selectedBookIds.value.length + ' 本来源')
   if (checkedChapterCount.value) segments.push(`${checkedChapterCount.value} 个章节`)
   if (form.value.selected_text.trim()) segments.push(`${form.value.selected_text.trim().length} 字选段`)
-  return segments.length ? segments.join(' + ') : '整篇文献（优先使用前部证据）'
+  return segments.length ? segments.join(' + ') : '整篇文献（按章节取样）'
 })
 const communicationJob = computed(() => `汇报结束时，${form.value.audience || '听众'}应能够${form.value.purpose || '理解论文的核心问题、证据与边界'}。`)
 const activeSlide = computed(() => outlineDraft.value[activeSlideIndex.value] || null)
@@ -229,8 +294,97 @@ const onChapterCheck = (_node, state) => { checkedChapterCount.value = state.che
 const statusLabel = (x) => ({pending:'排队中',outlining:'生成提纲',outline_ready:'待确认',rendering:'真实渲染',running:'生成中',done:'已完成',failed:'失败'}[x] || x)
 const percent = (value) => value == null ? '—' : `${Math.round(value * 100)}%`
 const loadResources = async () => { resources.value = form.value.book_id ? await listLiteratureResources(form.value.book_id) : [] }
-const loadKnowledgeOptions = async () => { knowledgeLoading.value=true;try{const ids=[...new Set([form.value.book_id,...form.value.source_book_ids].filter(Boolean))];const [records,reports]=await Promise.all([listKnowledgeRecords({book_ids:ids,record_types:['note','evidence'],page_size:100}),studyReports(1,50)]);const values=(records.items||[]).map(item=>({value:`${item.record_type}:${item.id}`,label:`${item.record_type==='note'?'笔记':'证据卡'}｜${item.title}`}));const reportValues=(reports.items||[]).filter(item=>(item.book_ids||[]).every(id=>ids.includes(id))).map(item=>({value:`report:${item.id}`,label:`批判性审查｜${item.focus||'综合研读'}`}));knowledgeOptions.value=[...reportValues,...values];knowledgeKeys.value=knowledgeKeys.value.filter(key=>knowledgeOptions.value.some(item=>item.value===key));form.value.source_report_id=Number(knowledgeKeys.value.find(key=>key.startsWith('report:'))?.split(':')[1])||null}finally{knowledgeLoading.value=false} }
-const loadBook = async () => { if (!form.value.book_id) return; try { const [b] = await Promise.all([getBook(form.value.book_id), loadResources(), loadKnowledgeOptions()]); chapters.value = b.chapters || []; checkedChapterCount.value = 0; form.value.resource_ids = form.value.resource_ids.filter(id => resources.value.some(r => r.id === id)); await loadDecks() } catch(e) { ElMessage.error(`无法加载文献范围：${e.message}。请返回资料库确认解析已经完成。`) } }
+const loadKnowledgeOptions = async () => {
+  const token = knowledgeRequests.next()
+  const ids = selectedBookIds.value
+  knowledgeLoading.value = true
+  try {
+    const [records, response] = await Promise.all([
+      listKnowledgeRecords({ book_ids: ids, record_types: ['note', 'evidence'], page_size: 100 }),
+      studyReports(1, 50),
+    ])
+    const reports = response.items || []
+    const handoff = form.value.source_report_id
+    if (handoff && !reports.some(report => report.id === handoff)) {
+      const report = await getStudyReport(handoff).catch(() => null)
+      if (report) reports.unshift(report)
+    }
+    if (!knowledgeRequests.isCurrent(token)) return
+    const reportOptions = reports.filter(report => report.book_ids?.length && report.book_ids.every(id => ids.includes(id)))
+      .map(report => ({ value: 'report:' + report.id, label: '批判性审查｜' + (report.focus || '综合研读') }))
+    const recordOptions = (records.items || []).map(item => ({
+      value: item.record_type + ':' + item.id,
+      label: (item.record_type === 'note' ? '笔记' : '证据卡') + '｜' + item.title,
+    }))
+    knowledgeOptions.value = [...reportOptions, ...recordOptions]
+    knowledgeKeys.value = knowledgeKeys.value.filter(key => knowledgeOptions.value.some(item => item.value === key))
+  } catch (error) {
+    if (knowledgeRequests.isCurrent(token)) ElMessage.error('无法加载报告和证据：' + error.message)
+  } finally {
+    if (knowledgeRequests.isCurrent(token)) knowledgeLoading.value = false
+  }
+}
+const loadBook = async () => {
+  const bookId = form.value.book_id
+  if (!bookId) return
+  try {
+    const [book, availableResources] = await Promise.all([
+      getBook(bookId), listLiteratureResources(bookId), loadKnowledgeOptions(),
+    ])
+    if (form.value.book_id !== bookId) return
+    if (!books.value.some(item => item.id === bookId)) books.value.push(book)
+    chapters.value = book.chapters || []
+    checkedChapterCount.value = 0
+    resources.value = availableResources
+    form.value.resource_ids = form.value.resource_ids.filter(id => availableResources.some(item => item.id === id))
+    await loadDecks()
+  } catch (error) {
+    if (form.value.book_id === bookId) ElMessage.error('无法加载文献范围：' + error.message)
+  }
+}
+const changePrimaryBook = () => {
+  transferredChapterIds.value = []
+  form.value.resource_ids = []
+  form.value.source_book_ids = form.value.source_book_ids.filter(id => id !== form.value.book_id)
+  loadBook()
+}
+const runSourceSearch = async () => {
+  if (sourceSearchQuery.value.trim().length < 2) return ElMessage.warning('请输入至少两个字的检索主题')
+  sourceSearching.value = true
+  try {
+    const online = searchOnline.value
+    sourceSearchResult.value = await searchPresentationSources({ query: sourceSearchQuery.value.trim(), search_online: online })
+    searchedOnline.value = online
+  } catch (error) {
+    ElMessage.error(error.message)
+  } finally {
+    sourceSearching.value = false
+  }
+}
+const addSearchSource = async (hit) => {
+  try {
+    const book = await getBook(hit.book_id)
+    if (book.status !== 'ready') return ElMessage.warning('请等待文献完成解析后再加入')
+    if (!books.value.some(item => item.id === book.id)) books.value.push(book)
+    if (!form.value.book_id) {
+      form.value.book_id = book.id
+      await loadBook()
+    } else if (!selectedBookIds.value.includes(book.id)) {
+      if (form.value.source_book_ids.length >= 49) return ElMessage.warning('最多可加入 49 本对照文献')
+      form.value.source_book_ids.push(book.id)
+      await loadKnowledgeOptions()
+    }
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+const openOnlineHit = (hit) => {
+  sourceSearchVisible.value = false
+  access.value = { query: hit.doi, include_si: null }
+  candidates.value = []
+  accessSearched.value = false
+  accessDrawer.value = true
+}
 const loadDecks = async () => { const response = await listPresentations(form.value.book_id); decks.value = response.items || [] }
 const loadRecords = async () => {
   const token = recordsRequests.next()
@@ -262,7 +416,15 @@ const followDeckTask = async (taskId, kind) => {
     if (task.status === 'cancelled') { ElMessage.info('已停止任务'); return }
     if (task.status === 'failed') throw new Error(task.error || task.message || '任务未完成')
     await loadDecks()
-    ElMessage.success(kind === 'render' ? 'PPTX 已生成，可在“输出记录”中预览与下载' : '提纲已生成，请在“输出记录”中审阅')
+    if (kind === 'outline' && task.result?.deck_id) {
+      const detail = await getPresentation(task.result.deck_id)
+      if (detail.qa?.outline_origin === 'local') ElMessage.info('已生成本地提纲草案，可逐页编辑。')
+      await openOutline(detail)
+    } else if (task.result?.qa?.visual?.ok) {
+      ElMessage.success('PPTX 已生成，可在「输出记录」预览与下载')
+    } else {
+      ElMessage.info('PPTX 已生成。可以下载并在 PowerPoint 中查看。')
+    }
   } catch (error) {
     if (error?.name === 'AbortError') return
     ElMessage.error(`生成失败：${error.message}`)
@@ -272,20 +434,19 @@ const followDeckTask = async (taskId, kind) => {
 }
 const generate = async () => {
   if (!form.value.book_id) return ElMessage.warning('请先选择主文献，再限定章节或选段')
-  if (!knowledgeKeys.value.length) return ElMessage.warning('请至少选择一个知识对象作为 PPTX 取材来源')
   generating.value = true
-  try { const noteIds=[],evidenceIds=[],reportIds=[];for(const key of knowledgeKeys.value){const [type,id]=key.split(':');if(type==='note')noteIds.push(Number(id));else if(type==='evidence')evidenceIds.push(Number(id));else if(type==='report')reportIds.push(Number(id))}form.value.source_report_id=reportIds[0]||null;const chapterIds=[...new Set([...(chapterTree.value?.getCheckedKeys() || []),...transferredChapterIds.value])]; const r = await createPresentationOutline({...form.value, knowledge_note_ids:noteIds, evidence_card_ids:evidenceIds, report_ids:reportIds, source_book_ids:[...new Set([form.value.book_id,...form.value.source_book_ids])], chapter_ids:chapterIds, chunk_ids: []}); submittedTaskId.value=r.task_id; notifyTaskSubmitted(); followDeckTask(r.task_id,'outline'); ElMessage.success(`提纲已进入任务中心；当前内容覆盖约 ${percent(r.coverage?.content_coverage)}`)
+  try { const noteIds=[],evidenceIds=[],reportIds=[];for(const key of knowledgeKeys.value){const [type,id]=key.split(':');if(type==='note')noteIds.push(Number(id));else if(type==='evidence')evidenceIds.push(Number(id));else if(type==='report')reportIds.push(Number(id))}form.value.source_report_id=reportIds[0]||null;const chapterIds=[...new Set([...(chapterTree.value?.getCheckedKeys() || []),...transferredChapterIds.value])]; const r = await createPresentationOutline({...form.value, analyze_originals:true, knowledge_note_ids:noteIds, evidence_card_ids:evidenceIds, report_ids:reportIds, source_book_ids:[...new Set([form.value.book_id,...form.value.source_book_ids])], chapter_ids:chapterIds, chunk_ids: []}); notifyTaskSubmitted(); followDeckTask(r.task_id,'outline'); ElMessage.success(`提纲已进入任务中心；当前内容覆盖约 ${percent(r.coverage?.content_coverage)}`)
     await loadDecks()
   } catch(e){ElMessage.error(`提纲没有生成：${e.message}。当前选择会保留，可调整范围或模型设置后重试。`)} finally { generating.value=false }
 }
-const normalizeOutline = (outline) => outline.map(slide => ({...slide, source_ids: [...(slide.source_ids || [])], bulletsText: (slide.bullets || []).join('\n')}))
-const openOutline = async (row) => { try { editingDeck.value = await getPresentation(row.id); outlineDraft.value = normalizeOutline(editingDeck.value.outline || []); activeSlideIndex.value = 0; outlineVisible.value = true } catch(e){ ElMessage.error(`无法打开提纲：${e.message}。请刷新输出记录后重试。`) } }
+const normalizeOutline = (outline) => outline.map(slide => ({...slide, source_ids: [...(slide.source_ids || [])], layout: slide.layout || 'auto', speaker_notes: slide.speaker_notes || '', bulletsText: (slide.bullets || []).join('\n')}))
+const openOutline = async (row) => { try { editingDeck.value = row.outline ? row : await getPresentation(row.id); renderTheme.value = editingDeck.value.options?.theme || form.value.theme; outlineDraft.value = normalizeOutline(editingDeck.value.outline || []); activeSlideIndex.value = 0; outlineVisible.value = true } catch(e){ ElMessage.error(`无法打开提纲：${e.message}。请刷新输出记录后重试。`) } }
 const moveSlide = (index, delta) => { const target=index+delta; if(target<0 || target>=outlineDraft.value.length) return; const [item]=outlineDraft.value.splice(index,1); outlineDraft.value.splice(target,0,item); activeSlideIndex.value=target }
-const addSlide = () => { const source = sourceOptions.value[0]?.value; outlineDraft.value.push({title:'新增页面',kind:'content',claim:'',bulletsText:'',source_ids:source?[source]:[]}); activeSlideIndex.value=outlineDraft.value.length-1 }
+const addSlide = () => { const source = sourceOptions.value[0]?.value; outlineDraft.value.push({title:'新增页面',kind:'content',layout:'auto',speaker_notes:'',claim:'',bulletsText:'',source_ids:source?[source]:[]}); activeSlideIndex.value=outlineDraft.value.length-1 }
 const removeActiveSlide = () => { if(activeSlideIndex.value===0 || outlineDraft.value.length<=2) return; outlineDraft.value.splice(activeSlideIndex.value,1); activeSlideIndex.value=Math.min(activeSlideIndex.value,outlineDraft.value.length-1) }
-const serializeOutline = () => outlineDraft.value.map((slide,index) => ({ title:slide.title, kind:index===0?'cover':slide.kind || 'content', claim:slide.claim || '', bullets:(slide.bulletsText || '').split('\n').map(x=>x.trim()).filter(Boolean).slice(0,4), source_ids:index===0?[]:slide.source_ids || [] }))
+const serializeOutline = () => outlineDraft.value.map((slide,index) => ({ title:slide.title, kind:index===0?'cover':slide.kind || 'content', layout:slide.layout || 'auto', speaker_notes:slide.speaker_notes || '', claim:slide.claim || '', bullets:(slide.bulletsText || '').split('\n').map(x=>x.trim()).filter(Boolean).slice(0,4), source_ids:index===0?[]:slide.source_ids || [] }))
 const saveOutline = async () => { savingOutline.value=true; try { editingDeck.value=await updatePresentationOutline(editingDeck.value.id,serializeOutline()); outlineDraft.value=normalizeOutline(editingDeck.value.outline); ElMessage.success('提纲与来源审计已更新') } catch(e){ElMessage.error(e.message); throw e} finally{savingOutline.value=false} }
-const submitRender = async () => { try { await saveOutline(); let confirmUnsupported=false; const blocked=editingDeck.value?.qa?.claim_source?.blocking_slides || []; if(blocked.length){ await ElMessageBox.confirm(`第 ${blocked.join('、')} 页存在无效来源或数字不一致。确认保留并继续渲染吗？`,'主张—来源审计',{type:'warning',confirmButtonText:'确认并继续'}); confirmUnsupported=true } rendering.value=true; const r=await renderPresentation(editingDeck.value.id,{use_scope:form.value.use_scope,include_figures:form.value.include_figures,rights_acknowledged:form.value.rights_acknowledged,confirm_unsupported_claims:confirmUnsupported}); submittedTaskId.value=r.task_id; notifyTaskSubmitted(); outlineVisible.value=false; ElMessage.success('已提交 PPTX 生成；若 PowerPoint 不可自动化，将降级为结构验收'); await loadDecks() } catch(e){ if(e!=='cancel') ElMessage.error(e.message || '已取消') } finally{rendering.value=false} }
+const submitRender = async () => { try { await saveOutline(); let confirmUnsupported=false; const blocked=editingDeck.value?.qa?.claim_source?.blocking_slides || []; if(blocked.length){ await ElMessageBox.confirm(`第 ${blocked.join('、')} 页存在无效来源或数字不一致。确认保留并继续渲染吗？`,'主张—来源审计',{type:'warning',confirmButtonText:'确认并继续'}); confirmUnsupported=true } rendering.value=true; const r=await renderPresentation(editingDeck.value.id,{use_scope:editingDeck.value.options?.use_scope || form.value.use_scope,include_figures:editingDeck.value.options?.include_figures ?? form.value.include_figures,rights_acknowledged:editingDeck.value.options?.rights_acknowledged ?? form.value.rights_acknowledged,confirm_unsupported_claims:confirmUnsupported,theme:renderTheme.value}); notifyTaskSubmitted(); followDeckTask(r.task_id,'render'); outlineVisible.value=false; ElMessage.success('已提交 PPTX 生成；若 PowerPoint 不可自动化，将降级为结构验收'); await loadDecks() } catch(e){ if(e!=='cancel') ElMessage.error(e.message || '已取消') } finally{rendering.value=false} }
 const auditForSlide = (slideNo) => editingDeck.value?.qa?.claim_source?.items?.find(x => x.slide === slideNo)
 const openPreview = (row) => { previewDeck.value=row; previewVisible.value=true }
 const newResource = () => { resourceForm.value={id:null,role:'supplementary',resource_book_id:null,title:'',source_url:'',license_expression:'',rights_statement_uri:'',rights_status:'not_evaluated',attribution:'',allow_reuse:false}; resourceVisible.value=true }
@@ -310,11 +471,13 @@ watch(() => [route.query.tab, route.query.bookId, route.query.deckId], () => {
 }, { immediate: true })
 onUnmounted(() => {
   recordsRequests.invalidate()
+  knowledgeRequests.invalidate()
   deckAbort.abort()
 })
 </script>
 
 <style scoped>
+.deck-themes{display:flex;flex-wrap:wrap;gap:9px}.deck-themes button{width:96px;padding:6px;border:1px solid var(--el-border-color);border-radius:8px;background:var(--el-bg-color);color:var(--el-text-color-primary);cursor:pointer}.deck-themes button.active{border-color:var(--el-color-primary);box-shadow:0 0 0 1px var(--el-color-primary)}.theme-sample{display:grid;grid-template-columns:1.2fr 1fr;gap:3px;width:100%;height:30px;margin-bottom:2px}.theme-sample i{position:relative;border-radius:3px;background:var(--sample-cover)}.theme-sample i+ i{background:var(--sample-paper)}.theme-sample i::after{position:absolute;inset:9px 7px auto;height:3px;background:var(--sample-accent);content:''}.source-search-form{display:flex;gap:8px}.source-search-hint{font-size:12px;color:var(--el-text-color-secondary);line-height:1.55}.source-search-results{max-height:55vh;overflow:auto}.source-search-results article{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--el-border-color-lighter)}.source-search-results article p{margin:4px 0;color:var(--el-text-color-secondary);font-size:12px}.preview-status{margin:0 8px;color:var(--el-text-color-secondary)}.outline-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
 .transferred-scope{display:flex;flex-direction:column;gap:3px;margin-top:8px;padding:8px 10px;border-left:2px solid var(--el-color-primary);background:var(--study-surface-muted);font-size:12px}.transferred-scope span{color:var(--study-text-secondary)}
 .workbench{max-width:1500px}.workspace-tabs{margin-top:4px}.workspace-tabs :deep(.el-tabs__header){margin-bottom:8px}.workspace-tabs :deep(.el-tabs__item){height:40px;color:var(--study-text-secondary);font-weight:650}.workspace-tabs :deep(.el-tabs__item:hover),.workspace-tabs :deep(.el-tabs__item.is-active){color:var(--el-color-primary)}.workspace-tabs :deep(.el-tabs__nav-wrap::after){height:1px;background:var(--el-border-color)}.deck-grid,.access-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,.72fr);gap:14px}.section-label{margin:18px 0 8px;font-size:var(--study-font-size-xs);font-weight:700;color:#756958;letter-spacing:.5px}.chapter-tree{max-height:280px;overflow:auto;padding:8px;border-radius:8px;background:var(--el-fill-color-extra-light)}.two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}.generate{width:100%;margin-top:24px}.history{margin-top:14px}.card-head,.candidate,.provider-list div{display:flex;align-items:center;justify-content:space-between;gap:12px}.candidate-list{margin-top:16px}.candidate{padding:12px 0;border-bottom:1px solid var(--el-border-color-lighter)}.candidate div{min-width:0}.candidate small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--el-text-color-secondary);max-width:680px}.candidate .candidate-note{margin-top:4px;color:#8b5a2b;white-space:normal}.boundary{margin-top:18px}.provider-list{margin-top:22px;padding-top:14px;border-top:1px solid var(--el-border-color-lighter)}.provider-list div{padding:7px 0;color:var(--el-text-color-regular)}@media(max-width:900px){.deck-grid,.access-grid{grid-template-columns:1fr}.two-col{grid-template-columns:1fr}}
 .deck-steps{display:grid;grid-template-columns:minmax(0,1fr) 250px;align-items:center;gap:20px;margin-bottom:14px;padding:16px 18px;border:1px solid rgba(139,90,43,.15);border-radius:14px;background:#f7f2e9}.scope-summary{display:flex;flex-direction:column;padding-left:18px;border-left:1px solid #ded3c3}.scope-summary b{font-size:11px;color:#8b5a2b}.scope-summary span{margin-top:5px;font-size:12px;color:#6d6559}@media(max-width:760px){.deck-steps{grid-template-columns:1fr}.scope-summary{padding:10px 0 0;border-left:0;border-top:1px solid #ded3c3}}

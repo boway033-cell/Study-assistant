@@ -376,10 +376,17 @@ export const getPdfTextLayer = (bookId, page, generate = true) => http.get(`/boo
 export const aiExplain = (data) => http.post('/ai/explain', data)
 export const aiSummarize = (data) => http.post('/ai/summarize', data)
 export const aiPageImage = (data) => http.post('/ai/page-image', data)
+export const previewStudyPlan = (data) => http.post('/study/overview/plan', data, { timeout: 75000 })
+export const getLibraryBackup = () => http.get('/settings/library-backup')
+export const createLibraryBackup = () => http.post('/settings/library-backup', null, { timeout: 30 * 60 * 1000 })
+export const libraryBackupDownloadUrl = '/api/settings/library-backup/download'
+export const getContinueWork = (scopeType, scopeId) => http.get('/stats/continue', { params: { scope_type: scopeType, scope_id: scopeId } })
 export const studyOverview = (data) => http.post('/study/overview', data)
 export const estimateStudyOverview = (data) => http.post('/study/overview/estimate', data)
 export const studyReports = (page = 1, pageSize = 20) => http.get('/study/reports', { params: { page, page_size: pageSize } })
-export const updateStudyReportClaims = (id, claims) => http.patch(`/study/reports/${id}/claims`, { claims })
+export const updateStudyReportClaims = (id, claims, paragraphRevision) =>
+  http.patch('/study/reports/' + id + '/claims', { claims, paragraph_revision: paragraphRevision })
+export const checkStudyClaim = (id, data) => http.post('/study/reports/' + id + '/claims/check', data, { timeout: 75000 })
 export const depositStudyReport = (id, data = {}) => http.post(`/study/reports/${id}/deposit`, data)
 export const getStudyReport = (id) => http.get(`/study/reports/${id}`)
 export const estimateStudyReportAudit = (id) => http.post(`/study/reports/${id}/audit/estimate`)
@@ -411,6 +418,7 @@ export const cleanupStorage = (categories) => http.post('/settings/storage/clean
 
 // ===== 文献汇报与合法全文获取 =====
 export const generatePresentation = (data) => http.post('/presentations/generate', data)
+export const searchPresentationSources = (data) => http.post('/presentations/search', data, { timeout: 90000 })
 export const createPresentationOutline = (data) => http.post('/presentations/outline', data)
 export const updatePresentationOutline = (id, slides) => http.patch(`/presentations/${id}/outline`, { slides })
 export const renderPresentation = (id, data) => http.post(`/presentations/${id}/render`, data)

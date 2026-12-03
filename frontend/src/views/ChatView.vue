@@ -23,6 +23,7 @@
               <el-button size="small" plain :loading="preparing" :disabled="!assistantStatus.books.some(b=>['ready_to_prepare','stale','failed'].includes(b.state))" @click="startPrepare">研读范围资料</el-button>
               <el-button size="small" plain @click="openMemoryDialog()">我的记忆（{{ memories.length }}）</el-button>
               <el-button size="small" type="primary" plain @click="archiveDialog=true">项目档案</el-button>
+              <ContinueWork v-if="activeScopeType==='project' || activeScopeType==='shelf'" :scope-type="activeScopeType" :scope-id="Number(activeScopeId)" />
               <el-button v-if="connections.length" size="small" plain type="success" @click="connectionsDialog=true">可能关联（{{ connections.length }}）</el-button>
               <el-popover placement="right" :width="300" trigger="click"><template #reference><el-button size="small" link>逐本状态</el-button></template>
                 <div v-for="b in assistantStatus.books" :key="b.book_id" class="scope-book-row"><b>{{ b.title }}</b><span>{{ bookStateLabel(b) }}</span><small v-if="b.coverage?.complete">已处理 {{ b.coverage.processed_chunks }}/{{ b.coverage.total_chunks }} 个文本块</small></div>
@@ -181,6 +182,7 @@ import { listBooks, listShelves, chatStream, chatHistory, getChat, getChunkOrigi
   listAssistantMemories, createAssistantMemory, updateAssistantMemory, deleteAssistantMemory } from '../api'
 import PdfReader from '../components/PdfReader.vue'
 import StudyEmptyState from '../components/StudyEmptyState.vue'
+import ContinueWork from '../components/ContinueWork.vue'
 import ResearchArchivePanel from '../components/ResearchArchivePanel.vue'
 import { sanitizeHtml } from '../utils/markdown'
 import { createSequencer } from '../utils/requestSequencer.js'

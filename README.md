@@ -6,13 +6,13 @@
 
 本地优先的文献知识库与 AI 研读工作台。整理资料，从原页取证，再把判断写成报告、Word 文稿或 PPTX 汇报。
 
-[![Desktop release](https://img.shields.io/badge/Windows-v3.0.0-24695C)](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.0.0)
+[![Desktop release](https://img.shields.io/badge/Release-v3.1-24695C)](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.1)
 [![CI](https://github.com/boway033-cell/Study-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/boway033-cell/Study-assistant/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-6153AD)](LICENSE)
 
-**[Windows 桌面端 EXE](https://github.com/boway033-cell/Study-assistant/releases/download/v3.0.0/study-assistant-v3.0.0-windows-x64-setup.exe)** · **[Microsoft Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v3.0.0/study-assistant-v3.0.0-edge.zip)** · [界面图册](docs/PRODUCT_TOUR.md) · [安装与迁移](docs/DOWNLOAD_AND_INSTALL.md)
+**[Windows 桌面端 EXE（3.0.0）](https://github.com/boway033-cell/Study-assistant/releases/download/v3.0.0/study-assistant-v3.0.0-windows-x64-setup.exe)** · **[Microsoft Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v3.1/study-assistant-v3.1-edge.zip)** · [界面图册](docs/PRODUCT_TOUR.md) · [安装与迁移](docs/DOWNLOAD_AND_INSTALL.md)
 
-[功能与使用入口](#功能与使用入口) · [领域应用](#不同领域的用法) · [版本说明与下载校验](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.0.0)
+[功能与使用入口](#功能与使用入口) · [领域应用](#不同领域的用法) · [版本说明与下载校验](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.1)
 
 </div>
 
@@ -101,11 +101,11 @@ flowchart LR
 3. 在「资料库」打开「试读演示资料」，或导入自己的文件。导入、阅读、批注和本地搜索可直接使用。
 4. 使用 AI 时，在「设置 → 模型连接」配置供应商连接、检测模型并设置任务路由。首次体验可以从单篇资料问一个具体问题，接着打开引用原页。
 
-已有桌面安装可在退出程序后选择原安装目录更新。迁移资料时，按安装指南定位并备份实际资料目录。 [获取安装包与 SHA-256](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.0.0) · [安装、覆盖更新与迁移](docs/DOWNLOAD_AND_INSTALL.md)
+已有桌面安装可在退出程序后选择原安装目录更新。迁移资料时，按安装指南定位并备份实际资料目录。 [获取桌面安装包与 SHA-256](https://github.com/boway033-cell/Study-assistant/releases/tag/v3.0.0) · [安装、覆盖更新与迁移](docs/DOWNLOAD_AND_INSTALL.md)
 
 ### Microsoft Edge 浏览器端
 
-准备 Microsoft Edge 和 64 位 Python 3.12+，完整解压应用 ZIP，首次运行 **install-edge.bat**。日常双击 **start-edge.bat**，后台就绪后会在 Edge 打开本机页面。退出后台可运行 **stop.bat**。 [下载 Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v3.0.0/study-assistant-v3.0.0-edge.zip)
+准备 Microsoft Edge 和 64 位 Python 3.12+，完整解压应用 ZIP，首次运行 **install-edge.bat**。日常双击 **start-edge.bat**，后台就绪后会在 Edge 打开本机页面。退出后台可运行 **stop.bat**。 [下载 Edge 浏览器端 ZIP](https://github.com/boway033-cell/Study-assistant/releases/download/v3.1/study-assistant-v3.1-edge.zip)
 
 ### 源码安装
 
@@ -114,7 +114,7 @@ flowchart LR
 ```powershell
 git clone https://github.com/boway033-cell/Study-assistant.git
 cd Study-assistant
-git checkout v3.0.0
+git checkout v3.1
 .\install.bat
 ```
 

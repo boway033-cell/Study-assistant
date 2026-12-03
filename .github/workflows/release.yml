@@ -41,7 +41,11 @@ jobs:
           for package in "$archive" "$edge_archive"; do
             sha256sum "$package" > "$package.sha256"
           done
-          awk -v version="${RELEASE_TAG#v}" '
+          version="${RELEASE_TAG#v}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            version="${version}.0"
+          fi
+          awk -v version="$version" '
             index($0, "## [" version "]") == 1 { recording = 1; next }
             recording && /^## / { exit }
             recording { print }

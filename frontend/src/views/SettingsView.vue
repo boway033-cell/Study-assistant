@@ -101,6 +101,17 @@
           <p class="usage-boundary">{{ usage.boundary }}</p>
         </el-collapse-item>
 
+        <el-collapse-item v-if="settingsSection==='local'" name="backup">
+          <template #title><div class="collapse-title"><b>资料库备份</b><small>备份文献、笔记、输出与模型配置</small></div></template>
+          <p class="usage-boundary">备份时会校验 ZIP 和数据库。请等导入、写作和汇报任务结束后生成，附件会按复制时的内容保存。备份可能含本机模型密钥，请妥善保管。</p>
+          <div class="backup-actions">
+            <el-button type="primary" :loading="backingUp" @click="startBackup">备份当前资料库</el-button>
+            <el-button v-if="backup.available" tag="a" :href="libraryBackupDownloadUrl" download>下载最近备份</el-button>
+            <small v-if="backup.available">上次备份 {{ new Date(backup.created_at).toLocaleString() }} · {{ formatBytes(backup.bytes) }}</small>
+          </div>
+          <p class="usage-boundary">换机时，在桌面版启动页选择「从备份导入」。</p>
+        </el-collapse-item>
+
         <el-collapse-item v-if="settingsSection==='local'" name="local">
           <template #title><div class="collapse-title"><b>本地检索与存储</b><span>高级</span><small>一般无需调整</small></div></template>
           <el-form label-position="top" class="compact-form">
@@ -160,11 +171,27 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import GlowBorderCard from '../components/GlowBorderCard.vue'
 import { uiPreferences, resetUiPreferences } from '../stores/uiPreferences'
-import { cleanupStorage, deleteCompatibleProvider, discoverProviderModels, getCapacityStatus, getProviderUsage, getSettings, getStorageUsage, listCompatibleProviders, probeCompatibleProvider, saveCompatibleProvider, updateProviderRouting, updateSettings, getDiagnostics, getAiPriceRates, updateAiPriceRate, getAiDefaultBudget, updateAiDefaultBudget } from '../api'
+import { cleanupStorage, deleteCompatibleProvider, discoverProviderModels, getCapacityStatus, getProviderUsage, getSettings, getStorageUsage, listCompatibleProviders, probeCompatibleProvider, saveCompatibleProvider, updateProviderRouting, updateSettings, getDiagnostics, getAiPriceRates, updateAiPriceRate, getAiDefaultBudget, updateAiDefaultBudget, createLibraryBackup, getLibraryBackup, libraryBackupDownloadUrl } from '../api'
+import { useRoute } from 'vue-router'
 
 const taskLabels = { chat: 'AI 问答', research: '研究与跨文献分析', writing: '写作台', presentation: 'PPT 生成', utility: '通用生成与页面解读' }
 const settingsSections = [{id:'models',label:'模型连接',description:'供应商 · 功能分配'},{id:'cost',label:'用量与预算',description:'费率 · 调用统计 · 默认上限'},{id:'local',label:'本机与界面',description:'诊断 · 存储 · 外观'}]
-const settingsSection = ref('models')
+const route = useRoute()
+const settingsSection = ref(route.query.section === 'local' ? 'local' : 'models')
+watch(() => route.query.section, section => { if (section === 'local') settingsSection.value = 'local' })
+const backup = ref({ available: false })
+const backingUp = ref(false)
+const startBackup = async () => {
+  backingUp.value = true
+  try {
+    backup.value = await createLibraryBackup()
+    ElMessage.success('备份已校验，可以下载')
+  } catch (error) {
+    ElMessage.error(error.message)
+  } finally {
+    backingUp.value = false
+  }
+}
 const protocolNames = { openai_chat: 'Chat Completions', anthropic_messages: 'Anthropic Messages', google_generate: 'Google GenerateContent' }
 const providerPresets = {
   deepseek: { label: 'DeepSeek', name: 'DeepSeek', protocol: 'openai_chat', base_url: 'https://api.deepseek.com', model: 'deepseek-flash' },
@@ -314,12 +341,13 @@ const clearSelectedCaches = async () => {
 }
 
 onMounted(async () => {
-  try { await Promise.all([load(), loadProviders(), loadStorage(), loadUsage(), loadCapacity(), loadPriceRates(), loadDefaultBudget()]) }
+  try { await Promise.all([load(), loadProviders(), loadStorage(), loadUsage(), loadCapacity(), loadPriceRates(), loadDefaultBudget(), getLibraryBackup().then(result => { backup.value = result })]) }
   catch (error) { ElMessage.error(error.message) }
 })
 </script>
 
 <style scoped>
+.backup-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.backup-actions small{color:var(--el-text-color-secondary)}
 .settings-page{--x:50%;--y:0px;position:relative;isolation:isolate;max-width:1040px;min-height:calc(100dvh - 92px);padding:28px 32px 48px;border:1px solid #e4e4e7;border-radius:20px;background:#fafafa;overflow:hidden;font-family:var(--study-font-ui)}
 .settings-page>:not(.settings-dot-grid){position:relative;z-index:1}
 .settings-page .page-heading h1{color:#18181b;text-shadow:none;font-family:var(--study-font-ui);font-size:28px;letter-spacing:-.02em}

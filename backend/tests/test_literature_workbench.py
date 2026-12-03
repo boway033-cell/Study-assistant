@@ -116,6 +116,8 @@ def test_local_outline_and_editable_pptx(tmp_path):
     assert len(prs.slides) == 8
     assert any(shape.has_text_frame for shape in prs.slides[1].shapes)
     assert audit_pptx(path, outline)["ok"] is True
+    assert "[Sources]" in prs.slides[1].notes_slide.notes_text_frame.text
+    assert "chunk:1" in prs.slides[1].notes_slide.notes_text_frame.text
 
 
 def test_claim_source_audit_flags_number_not_in_source():
@@ -158,7 +160,7 @@ def test_stratified_selection_covers_each_selected_chapter():
         db.close()
 
 
-def test_pptx_requires_and_propagates_selected_knowledge_objects():
+def test_pptx_preserves_legacy_scope_and_supports_direct_original_analysis():
     from backend.app.api.books import delete_book
     from backend.app.core.database import SessionLocal
     from backend.app.models import Book, Chapter, Chunk, KnowledgeNote
@@ -188,6 +190,13 @@ def test_pptx_requires_and_propagates_selected_knowledge_objects():
         slides[1]["source_ids"] = [raw_id]
         with pytest.raises(ValueError, match="必须引用至少一个已选知识对象"):
             validate_outline(slides, selection["sources"], selection["knowledge_source_ids"])
+        from backend.app.services.presentation_deck import outline_required_sources
+        integrated = collect_multi_selection(db, book.id, [], [], [], "", analyze_originals=True)
+        slides[1].update(layout="statement", speaker_notes="核对观察范围")
+        cleaned = validate_outline(slides, integrated["sources"], outline_required_sources(integrated))
+        assert cleaned[1]["source_ids"] == [raw_id]
+        assert cleaned[1]["layout"] == "statement"
+        assert cleaned[1]["speaker_notes"] == "核对观察范围"
         delete_book(book.id, db)
     finally:
         db.close()

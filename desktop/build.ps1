@@ -103,7 +103,7 @@ if (-not $UseStaged) {
     Invoke-Checked 'npm.cmd' @('--prefix', (Join-Path $Root 'frontend'), 'run', 'build', '--', '--outDir', $dist, '--emptyOutDir')
     $files = & git -C $Root -c core.quotepath=false ls-files --cached --others --exclude-standard -- backend/__init__.py backend/app
     if ($LASTEXITCODE -ne 0 -or -not $files) { throw 'Unable to enumerate backend application files' }
-    $files += @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'scripts/render_office_pdf.ps1', 'scripts/render_powerpoint.ps1')
+    $files += @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'scripts/render_office_pdf.ps1', 'scripts/render_powerpoint.ps1', 'scripts/maintenance/backup.py')
     foreach ($file in $files) {
         $destination = Join-Path $Application $file
         New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
@@ -138,7 +138,7 @@ if (-not $StageOnly) {
     $Executable = Join-Path $Program 'StudyAssistant.exe'
     Invoke-Checked $Compiler @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001', '/utf8output',
         "/out:$Executable", "/win32icon:$Icon", "/win32manifest:$(Join-Path $PSScriptRoot 'desktop.manifest')",
-        '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.Net.Http.dll', "/r:$Core", "/r:$WinForms",
+        '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.Net.Http.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/r:$Core", "/r:$WinForms",
         (Join-Path $PSScriptRoot 'StudyAssistant.cs'), (Join-Path $PSScriptRoot 'DesktopProfile.cs'),
         (Join-Path $PSScriptRoot 'DesktopLink.cs'))
 
